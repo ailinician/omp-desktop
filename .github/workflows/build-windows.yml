@@ -15,6 +15,7 @@ name: Build Windows (Custom Dev)
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: build-windows-${{ github.ref_name }}

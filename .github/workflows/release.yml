@@ -17,6 +17,9 @@
 #   created at that commit. Use a prerelease tag (`-rc.N`) for a dry run and
 #   delete the draft afterwards — never an already-published tag, whose
 #   assets would be overwritten.
+#   For an unsigned fork build without a draft release, pass
+#   -f build_windows_only=true. This registered entrypoint also works when
+#   build-windows.yml exists only on the selected development branch.
 #
 # Platforms produced:
 #   Windows   →  .msi + .exe (NSIS) installer
@@ -89,12 +92,18 @@ on:
       tag:
         description: 'Tag to build (e.g. v0.2.0)'
         required: true
+      build_windows_only:
+        description: 'Build the custom Windows binary only (no release or signing key)'
+        type: boolean
+        default: false
 
 jobs:
   test:
+    if: ${{ !inputs.build_windows_only }}
     uses: ./.github/workflows/tests.yml
 
   build:
+    if: ${{ !inputs.build_windows_only }}
     name: build · ${{ matrix.label }}
     needs: test             # never publish a release the test suite rejects
     permissions:
@@ -236,6 +245,7 @@ jobs:
   updater-json:
     name: updater feed (latest.json)
     needs: build            # every platform built and signed, or no feed at all
+    if: ${{ !inputs.build_windows_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -280,3 +290,7 @@ jobs:
 
       - name: Upload latest.json
         run: gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
+
+  custom-windows:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_windows_only }}
+    uses: ./.github/workflows/build-windows.yml
