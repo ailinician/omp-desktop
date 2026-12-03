@@ -1219,7 +1219,7 @@ function App() {
                 {noTab ? (
                   <EmptyWorkspace notes={workspaceNotes} screen={t.startScreen} paused={stab.active} />
                 ) : (<>
-                  <ChatView key={activeSessionId} messages={messages}
+                  <ChatView key={`chat:${activeSessionId}`} messages={messages}
                     planMode={plan.mode}
                     annotations={plan.annotations}
                     onAnnotate={handleAnnotate}
@@ -1312,7 +1312,7 @@ function App() {
                     pasteCollapseLines={t.pasteCollapseLines}
                   />
                   <BtwPopover
-                    key={planKey}
+                    key={`btw:${planKey}`}
                     sessionId={planKey}
                     open={btwOpen}
                     records={btwRecords}
