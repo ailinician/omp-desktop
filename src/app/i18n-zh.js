@@ -1155,7 +1155,7 @@ window.OMP_I18N.add("zh", {
   "tier · slow lock": "慢速 · 锁定",
   "tier · 1x": "快速 · 单次",
   "tier · lock": "快速 · 锁定",
-  "default tier (Vertex off-peak 0.5x automatically)": "默认通道（Vertex 谷价自动 5折）",
+  "default service tier; discounts require a provider receipt": "默认服务通道，折扣以服务端回执为准",
   "Flex half-price for this turn only, auto-resets after reply": "仅本轮 Flex 半价，回复后自动归零",
   "keep Flex half-price across turns, resets on app restart": "多轮保持 Flex 半价，重启自动归零",
   "priority lane for this turn only, auto-resets after reply": "仅本轮优先，回复后自动归零",

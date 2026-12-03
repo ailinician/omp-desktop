@@ -338,6 +338,51 @@
   let _nextCmdId = 1;
   // Timeout for a short interactive command a user is waiting on.
   const QUICK_CMD_TIMEOUT_MS = 15000;
+  const _customTierRequests = new Map();
+  const CUSTOM_TIER_STATUS = "omp-desktop-tier";
+  let _tierChanging = false;
+
+  function _applyCustomTier(text) {
+    let reply;
+    try { reply = JSON.parse(text); } catch { return; }
+    const pending = _customTierRequests.get(reply?.requestId);
+    if (pending && pending.sessionId !== activeSessionId) return;
+    if (reply?.provider !== "vertex-key" || reply.modelId !== state.model?.id) {
+      pending?.reject(new Error(reply?.error || "The selected model changed."));
+      return;
+    }
+    if (reply.ok === true && ["auto", "slow-once", "slow-locked", "fast-once", "fast-locked"].includes(reply.mode)) {
+      state.serviceTier = reply.mode;
+      _refreshCtx();
+      notify();
+      pending?.resolve(reply);
+    } else {
+      pending?.reject(new Error(reply.error || "Custom service tier was not applied."));
+    }
+  }
+
+  async function _setCustomTier(mode) {
+    if (!state.commands.some(command => command.name === "desktop-tier")) {
+      throw new Error("Custom Vertex tiers require the snapcompact-guard extension.");
+    }
+    const sessionId = activeSessionId;
+    const requestId = `tier-${_nextCmdId++}`;
+    let timer;
+    const applied = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Custom service tier acknowledgment timed out.")), QUICK_CMD_TIMEOUT_MS);
+      _customTierRequests.set(requestId, { sessionId, resolve, reject });
+    });
+    try {
+      const [, reply] = await Promise.all([
+        _sendWithResponse({ type: "prompt", message: `/desktop-tier ${requestId} ${mode}` }, QUICK_CMD_TIMEOUT_MS),
+        applied,
+      ]);
+      return reply;
+    } finally {
+      clearTimeout(timer);
+      _customTierRequests.delete(requestId);
+    }
+  }
 
   /**
    * Send a command and return a Promise that resolves with the response data
@@ -392,27 +437,6 @@
   // ── Subscriber system ─────────────────────────────────────────────────────
   const subscribers = new Set();
 
-  // Drop the oldest row of messages once the 13×13 grid is full and the
-  // current turn is complete. Only called from notify() so the trim is
-  // always reflected in the same snapshot that React receives.
-  // Active tool-card indices are shifted so in-flight updates stay correct;
-  // completed cards are already removed from the map and are unaffected.
-  // `state.trimmed` tells the get_messages merge that the head is gone on
-  // purpose, so it does not bring the cut history back.
-  function _trimMessages() {
-    if (state.isStreaming) return;                  // wait for clean turn boundary
-    if (state.messages.length <= MINIMAP_MAX) return;
-    const drop = MINIMAP_COLS;                      // evict one full row (13)
-    state.messages = state.messages.slice(drop);
-    state.trimmed = true;
-    // The cut head is gone on purpose: loading it back would undo the cap.
-    if (state.olderHistory.available) state.olderHistory = { ...state.olderHistory, available: false };
-    for (const [id, idx] of activeToolCards) {
-      const shifted = idx - drop;
-      if (shifted < 0) activeToolCards.delete(id); // guard: possible on abort (no tool_execution_end)
-      else activeToolCards.set(id, shifted);
-    }
-  }
 
   // Memo for a session's run state (`TURN.runStateOf`, app/turn-status.js),
   // keyed on the messages array's identity.
@@ -875,10 +899,8 @@
   }
 
   function notify() {
-    _trimMessages();
-    // Stamp stable IDs on any message that doesn't have one yet (new pushes,
-    // restored sessions, or messages from get_messages). O(N) but N ≤ 169 and
-    // is a no-op for already-stamped entries — essentially free.
+    // Stamp stable IDs on new and restored messages. Live history is retained;
+    // already-stamped entries keep their IDs across turn-rail navigation.
     for (const m of state.messages) {
       if (!m._id) m._id = ++_msgSeq;
     }
@@ -2537,6 +2559,9 @@
   function _applyCommands(raw) {
     state.commands = mergeSlashCommands(LOCAL_COMMANDS, adaptAvailableCommands(raw));
     notify();
+    if (state.model?.provider === "vertex-key" && state.commands.some(command => command.name === "desktop-tier")) {
+      void _setCustomTier("status").catch(error => console.warn("[live] custom tier status:", error));
+    }
   }
 
   // ── AgentSessionEvent handler ─────────────────────────────────────────────
@@ -2875,6 +2900,10 @@
       // `set_editor_text`, which the desktop does not show: omp waits for no
       // reply to any of them, so none is sent.
       if (ev.method === "setStatus" || ev.method === "setWidget") {
+        if (ev.method === "setStatus" && ev.statusKey === CUSTOM_TIER_STATUS) {
+          _applyCustomTier(ev.statusText);
+          return;
+        }
         // Already in the snapshot a dropped replay loaded (see
         // `extSnapshotSeq`); `lastSeq` is this frame's journal seq here.
         if (lastSeq <= extSnapshotSeq) return;
@@ -3289,7 +3318,9 @@
             if (state.rpcState) {
               state.rpcState = { ...state.rpcState, fastModeEnabled: false, fastModeActive: false, slowModeEnabled: false };
             }
-            _send({ type: wasSlow ? "set_slow_mode" : "set_fast_mode", enabled: false });
+            if (state.model?.provider !== "vertex-key") {
+              _send({ type: wasSlow ? "set_slow_mode" : "set_fast_mode", enabled: false });
+            }
             _refreshCtx();
             notify();
           }
@@ -3344,13 +3375,17 @@
       state.messages = state.messages.filter(m => !m.streaming);
     }
     state.thinkingLevel = _effectiveThinking(rpcState.thinkingLevel);
-    if (state.serviceTier === "auto") {
-      if (rpcState.fastModeEnabled === true) _send({ type: "set_fast_mode", enabled: false });
-      if (rpcState.slowModeEnabled === true) _send({ type: "set_slow_mode", enabled: false });
-    } else if (state.serviceTier === "slow-once" || state.serviceTier === "slow-locked") {
-      if (rpcState.slowModeEnabled !== true) state.serviceTier = "auto";
-    } else {
-      if (rpcState.fastModeEnabled !== true) state.serviceTier = "auto";
+    if (rpcState.model?.provider !== "vertex-key") {
+      if (state.serviceTier === "auto") {
+        if (rpcState.fastModeEnabled === true) _send({ type: "set_fast_mode", enabled: false });
+        if (rpcState.slowModeEnabled === true) _send({ type: "set_slow_mode", enabled: false });
+      } else if (state.serviceTier === "slow-once" || state.serviceTier === "slow-locked") {
+        if (rpcState.slowModeEnabled !== true) state.serviceTier = "auto";
+      } else {
+        if (rpcState.fastModeEnabled !== true) state.serviceTier = "auto";
+      }
+    } else if (state.commands.some(command => command.name === "desktop-tier")) {
+      void _setCustomTier("status").catch(error => console.warn("[live] custom tier status:", error));
     }
     // The queue as of this get_state; later `queue_update`s follow it in
     // the same stream, so the last one written wins.
@@ -4650,43 +4685,43 @@
       return _sendWithResponse({ type: "set_thinking_level", level }, QUICK_CMD_TIMEOUT_MS);
     },
     async setServiceTier(mode) {
+      if (_tierChanging) return { ok: false, error: "A service tier change is already pending." };
       const prev = state.serviceTier;
+      const origin = activeSessionId, generation = _switchGen;
+      const current = () => origin === activeSessionId && generation === _switchGen;
       const VALID = ["auto", "slow-once", "slow-locked", "fast-once", "fast-locked"];
       const next = VALID.includes(mode)
         ? mode
         : (prev === "auto" ? "fast-once" : prev === "fast-once" ? "fast-locked" : "auto");
-      state.serviceTier = next;
+      _tierChanging = true;
       try {
-        if (next === "auto") {
-          if (prev === "slow-once" || prev === "slow-locked" || state.rpcState?.slowModeEnabled) {
+        if (state.model?.provider === "vertex-key") {
+          await _setCustomTier(next);
+        } else if (next === "auto") {
+          if (prev.startsWith("slow-") || state.rpcState?.slowModeEnabled) {
             await _sendWithResponse({ type: "set_slow_mode", enabled: false }, QUICK_CMD_TIMEOUT_MS);
           }
-          if (prev === "fast-once" || prev === "fast-locked" || state.rpcState?.fastModeEnabled) {
+          if (current() && (prev.startsWith("fast-") || state.rpcState?.fastModeEnabled)) {
             await _sendWithResponse({ type: "set_fast_mode", enabled: false }, QUICK_CMD_TIMEOUT_MS);
           }
-          if (state.rpcState) {
-            state.rpcState = { ...state.rpcState, fastModeEnabled: false, fastModeActive: false, slowModeEnabled: false };
-          }
-        } else if (next === "slow-once" || next === "slow-locked") {
-          const data = await _sendWithResponse({ type: "set_slow_mode", enabled: true }, QUICK_CMD_TIMEOUT_MS);
-          if (data?.enabled !== true) state.serviceTier = "auto";
-          if (state.rpcState) {
-            state.rpcState = { ...state.rpcState, fastModeEnabled: false, fastModeActive: false, slowModeEnabled: data?.enabled === true };
-          }
         } else {
-          const data = await _sendWithResponse({ type: "set_fast_mode", enabled: true }, QUICK_CMD_TIMEOUT_MS);
-          if (data?.enabled !== true) state.serviceTier = "auto";
-          if (state.rpcState) {
-            state.rpcState = { ...state.rpcState, fastModeEnabled: data?.enabled === true, fastModeActive: data?.active === true, slowModeEnabled: false };
+          const slow = next.startsWith("slow-");
+          const data = await _sendWithResponse({ type: slow ? "set_slow_mode" : "set_fast_mode", enabled: true }, QUICK_CMD_TIMEOUT_MS);
+          if (data?.enabled !== true) throw new Error("Service tier was not enabled.");
+          if (current() && state.rpcState) {
+            state.rpcState = { ...state.rpcState, fastModeEnabled: !slow, fastModeActive: data.active === true, slowModeEnabled: slow };
           }
         }
+        if (!current()) return { ok: false, error: "The selected tab changed." };
+        state.serviceTier = next;
         _refreshCtx();
         notify();
         return { ok: true, tier: state.serviceTier };
       } catch (e) {
-        state.serviceTier = prev;
-        notify();
+        if (current()) { state.serviceTier = prev; notify(); }
         return { ok: false, error: String(e?.message ?? e) };
+      } finally {
+        _tierChanging = false;
       }
     },
     compact() {

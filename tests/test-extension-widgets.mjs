@@ -121,5 +121,12 @@ check("toggles list the status card and every published widget key", () => {
   ]);
   assert.deepEqual(X.toggles(run(widget("w", ["x"]))).map(t => t.tweak), ["widget:ext:w"]);
 });
+check("internal tier acknowledgments are not shown as extension rail cards", () => {
+  const ext = run(status("omp-desktop-tier", '{"mode":"fast-locked"}'));
+  assert.deepEqual(X.cards(ext), []);
+  assert.deepEqual(X.toggles(ext), []);
+  const mixed = run(status("omp-desktop-tier", "internal"), status("notes", "visible"));
+  assert.deepEqual(X.cards(mixed)[0].run.widget.blocks[0].rows, [{ k: "notes", v: "visible" }]);
+});
 
 console.log(`test-extension-widgets: ${passed} checks passed`);

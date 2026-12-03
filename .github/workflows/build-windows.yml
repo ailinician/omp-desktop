@@ -32,7 +32,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
 
       - name: Rust stable
@@ -46,6 +46,10 @@ jobs:
 
       - name: npm ci
         run: npm ci
+
+      - name: Test agent RPC validation and framing
+        working-directory: src-tauri
+        run: "cargo test --locked agent::"
 
       - name: Build Windows binary and installers (unsigned updater)
         run: npx tauri build --config src-tauri/tauri.dist.conf.json

@@ -39,7 +39,7 @@ function hintKeyFor(actionId, fallback) {
 
 // ── Service-tier popover menu (mirrors ThinkingMenu) ─────────────────
 const _TIER_OPTS = [
-  { id: "auto",        icon: "bolt",  color: "var(--fg-3)", label: "tier · auto",      rate: "1.0x",      hint: "default tier (Vertex off-peak 0.5x automatically)" },
+  { id: "auto",        icon: "bolt",  color: "var(--fg-3)", label: "tier · auto",      rate: "1.0x",      hint: "default service tier; discounts require a provider receipt" },
   { id: "slow-once",   icon: "clock", color: "#34D399",     label: "tier · slow 1x",   rate: "0.5x · 1x", hint: "Flex half-price for this turn only, auto-resets after reply" },
   { id: "slow-locked", icon: "clock", color: "#2DD4BF",     label: "tier · slow lock", rate: "0.5x",      hint: "keep Flex half-price across turns, resets on app restart", locked: true },
   { id: "fast-once",   icon: "bolt",  color: "#38BDF8",     label: "tier · 1x",        rate: "1.8x · 1x", hint: "priority lane for this turn only, auto-resets after reply" },
@@ -97,7 +97,7 @@ function TierMenu({ model, tier = "auto", tariff = null, isStreaming = false, on
                   {OMP_TR(opt.label)}
                   {opt.locked && <> <_LockSvg color={opt.color} /></>}
                 </span>
-                <span className="tier-item-rate mono" style={{ color: opt.id === "auto" ? "var(--fg-4)" : opt.color }}>{opt.rate}</span>
+                <span className="tier-item-rate mono" style={{ color: opt.id === "auto" ? "var(--fg-4)" : opt.color }}>{model?.provider === "google" && opt.id.startsWith("fast-") ? opt.rate.replace("1.8x", "2x") : opt.rate}</span>
                 <span className="thinking-item-hint">{OMP_TR(opt.hint)}</span>
               </button>
             );

@@ -240,11 +240,10 @@ await check("loaded entries stay in place through a later get_messages", () => {
 // ── live.js wiring ───────────────────────────────────────────────────────
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
-function harness() {
+function harness(onCommand = () => {}) {
   const listeners = new Map(), journal = new Map(), history = [];
   const w = {
     console: { log() {}, warn() {}, error: console.error },
-    OMP_SLASH: { LOCAL_COMMANDS: [] },
     OMP_SUBAGENTS: { emptySubagents: () => ({}), subscriptionLevelFor: () => "progress", mergeSnapshots: () => ({}) },
     OMP_EXT_WIDGETS: { EMPTY: {} },
     OMP_TWEAKS_STORE: { read: () => ({}) },
@@ -256,7 +255,7 @@ function harness() {
     INTENT_FRAMING: () => "",
     timeNow: () => "00:00",
   };
-  for (const file of ["app/message-queue.js", "app/goal.js", "app/prompt-history.js", "app/session-title.js", "app/turn-status.js",
+  for (const file of ["app/slash-commands.js", "app/message-queue.js", "app/goal.js", "app/prompt-history.js", "app/session-title.js", "app/turn-status.js",
     "app/session-prefs.js", "app/live-voice.js", "app/transcript-merge.js", "adapter.js", "app/older-history.js"]) {
     new Function("window", source(file))(w);
   }
@@ -283,6 +282,7 @@ function harness() {
         }
         if (command === "send_command") {
           const cmd = JSON.parse(args.json);
+          onCommand(cmd, args.sessionId, emit);
           if (cmd.type === "negotiate_protocol" || cmd.type === "set_ask_dialog") {
             queueMicrotask(() => emit(args.sessionId, { type: "response", command: cmd.type, id: cmd.id, success: true, data: null }));
           }
@@ -314,7 +314,7 @@ await check("bridge: load invokes session_history with the tab's file, profile, 
   void h.bridge.loadOlderHistory();
   assert.equal(h.snapshot().olderHistory.loading, true);
   assert.equal(h.history.length, 1);
-  assert.deepEqual(plain(h.history[0].args), { sessionFile: "/s/a.jsonl", profile: "default", before: 100, limit: 167 });
+  assert.deepEqual(plain(h.history[0].args), { sessionFile: "/s/a.jsonl", profile: "default", before: 100, limit: h.snapshot().transcriptMax - 2 });
   h.history[0].resolve({ items: ITEMS, more: false });
   await flush();
   const msgs = h.bridge.getState().messages;
@@ -433,14 +433,16 @@ await check("bridge: paging survives a later get_messages; the setting auto-load
   assert.equal(h.history[1].args.before, 10);
 });
 
-await check("bridge: a trim clears available (the cap cut the head on purpose)", async () => {
+await check("bridge: live history beyond the display window remains reachable", async () => {
   const h = harness();
   const id = await h.bridge.resumeSession({ path: "/s/a.jsonl", cwd: "/p", title: "A" });
   await flush();
-  const many = Array.from({ length: 170 }, (_, i) => userMsg(`q${i}`, 100 + i));
+  const count = h.snapshot().transcriptMax + 10;
+  const many = Array.from({ length: count }, (_, i) => userMsg(`q${i}`, 100 + i));
   h.messages(id, [summaryMsg(50), ...many]);
-  assert.equal(h.bridge.getState().trimmed, true);
-  assert.equal(h.snapshot().olderHistory.available, false);
+  assert.equal(h.bridge.getState().messages.length, count);
+  assert.equal(h.bridge.getState().messages[0].text, "q0");
+  assert.equal(h.bridge.getState().trimmed, false);
 });
 
 await check("bridge: a second compaction keeps the row offered (the oldest shown entry has no copy in the new context)", async () => {
@@ -495,7 +497,8 @@ await check("bridge: a page the cap leaves only a divider room for adds nothing 
   const h = harness();
   const id = await h.bridge.resumeSession({ path: "/s/a.jsonl", cwd: "/p", title: "A" });
   await flush();
-  const many = Array.from({ length: 168 }, (_, i) => userMsg(`q${i}`, 100 + i));
+  const count = h.snapshot().transcriptMax - 1;
+  const many = Array.from({ length: count }, (_, i) => userMsg(`q${i}`, 100 + i));
   h.messages(id, [summaryMsg(50), ...many]);
   assert.equal(h.snapshot().olderHistory.available, true);
   void h.bridge.loadOlderHistory();
@@ -503,7 +506,7 @@ await check("bridge: a page the cap leaves only a divider room for adds nothing 
   h.history[0].resolve({ items: [userMsg("old", 10), summaryMsg(25)], more: true });
   await flush();
   const msgs = h.bridge.getState().messages;
-  assert.equal(msgs.length, 168, "the divider alone was not prepended");
+  assert.equal(msgs.length, count, "the divider alone was not prepended");
   assert.ok(!msgs.some(m => m.kind === "compact"));
   assert.deepEqual(plain(h.snapshot().olderHistory), { available: false, loading: false, error: null });
 });
@@ -519,5 +522,58 @@ await check("bridge: a page with more before it never starts on a divider", asyn
   assert.deepEqual(h.bridge.getState().messages.map(m => m.kind), ["assistant", "user", "assistant"]);
   assert.equal(h.snapshot().olderHistory.available, true);
 });
+await check("bridge: custom tier acknowledgment preserves locks despite native unsupported flags", async () => {
+  let mode = "auto";
+  const h = harness((cmd, sid, emit) => {
+    if (cmd.type !== "prompt") return;
+    const [, requestId, requested] = cmd.message.split(/\s+/);
+    if (requested !== "status") mode = requested;
+    queueMicrotask(() => {
+      emit(sid, { type: "extension_ui_request", method: "setStatus", statusKey: "omp-desktop-tier",
+        statusText: JSON.stringify({ requestId, provider: "vertex-key", modelId: "gemini", ok: true, mode }) });
+      emit(sid, { type: "response", command: "prompt", id: cmd.id, success: true, data: { agentInvoked: false } });
+    });
+  });
+  const id = await h.bridge.resumeSession({ path: "/s/a.jsonl", cwd: "/p", title: "A" });
+  await flush();
+  const rpc = { model: { id: "gemini", provider: "vertex-key" }, fastModeEnabled: false, slowModeEnabled: false };
+  h.emit(id, { type: "response", command: "get_state", success: true, data: rpc });
+  h.emit(id, { type: "response", command: "get_available_commands", success: true, data: { commands: [{ name: "desktop-tier", source: "extension" }] } });
+  await flush();
+  for (const next of ["slow-once", "slow-locked", "fast-once", "fast-locked", "auto"]) {
+    assert.equal((await h.bridge.setServiceTier(next)).ok, true);
+    assert.equal(h.snapshot().serviceTier, next);
+    h.emit(id, { type: "response", command: "get_state", success: true, data: rpc });
+    await flush();
+    assert.equal(h.snapshot().serviceTier, next);
+  }
+});
+
+await check("bridge: a missing custom-tier extension refuses without sending a model prompt", async () => {
+  const prompts = [];
+  const h = harness(cmd => { if (cmd.type === "prompt") prompts.push(cmd); });
+  const id = await h.bridge.resumeSession({ path: "/s/a.jsonl", cwd: "/p", title: "A" });
+  await flush();
+  h.emit(id, { type: "response", command: "get_state", success: true, data: { model: { id: "gemini", provider: "vertex-key" } } });
+  assert.equal((await h.bridge.setServiceTier("fast-locked")).ok, false);
+  assert.equal(h.snapshot().serviceTier, "auto");
+  assert.deepEqual(prompts, []);
+});
+
+await check("bridge: native mode errors are not rewritten as a successful tier change", async () => {
+  const h = harness((cmd, sid, emit) => {
+    if (cmd.type === "set_fast_mode") queueMicrotask(() => emit(sid, {
+      type: "response", command: cmd.type, id: cmd.id, success: false, error: "Fast mode unavailable",
+    }));
+  });
+  const id = await h.bridge.resumeSession({ path: "/s/a.jsonl", cwd: "/p", title: "A" });
+  await flush();
+  h.emit(id, { type: "response", command: "get_state", success: true, data: { model: { id: "other", provider: "other" } } });
+  const result = await h.bridge.setServiceTier("fast-once");
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Fast mode unavailable/);
+  assert.equal(h.snapshot().serviceTier, "auto");
+});
+
 
 console.log(`test-older-history: ${passed} checks passed`);

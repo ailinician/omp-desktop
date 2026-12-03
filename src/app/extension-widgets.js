@@ -117,11 +117,12 @@
    *  that hides it. A widget with no lines has no card. */
   function cards(ext) {
     const out = [];
-    if (ext.statuses.length > 0) {
+    const statuses = ext.statuses.filter(status => status.key !== "omp-desktop-tier");
+    if (statuses.length > 0) {
       out.push({
         // The colon keeps both ids apart from plugin card ids ([a-z0-9-]).
         id: "ext-status:", title: "status", tweak: STATUS_TWEAK,
-        run: pushed([{ type: "kv", rows: ext.statuses.map(s => ({ k: s.key, v: s.text })) }]),
+        run: pushed([{ type: "kv", rows: statuses.map(s => ({ k: s.key, v: s.text })) }]),
       });
     }
     for (const w of ext.widgets) {
@@ -137,7 +138,7 @@
 
   /** Settings → Rail rows for what the active tab has published. */
   function toggles(ext) {
-    const rows = ext.statuses.length > 0 ? [{ tweak: STATUS_TWEAK, label: "extension: status lines" }] : [];
+    const rows = ext.statuses.some(status => status.key !== "omp-desktop-tier") ? [{ tweak: STATUS_TWEAK, label: "extension: status lines" }] : [];
     for (const w of ext.widgets) rows.push({ tweak: widgetTweak(w.key), label: `extension: ${w.key}` });
     return rows;
   }

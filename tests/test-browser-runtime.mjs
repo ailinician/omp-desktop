@@ -516,6 +516,7 @@ test("hook: disposed and replaced terminal link callbacks stay inert", async () 
     OMP_SESSION_UI: { pruneEntries: (s) => s },
     OMP_TERMINAL_XTERM: {
       SKIPPED_LINE: "", exitLine: () => "", failLine: () => "", theme: () => ({}),
+      fontFamily: () => "monospace",
       applyWindowsPty() {}, scrollbackLines: () => 5000, copySelection: () => false,
       createXterm(options) {
         callbacks.push(options.onLink);
