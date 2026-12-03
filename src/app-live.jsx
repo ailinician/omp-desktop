@@ -1390,7 +1390,7 @@ function App() {
         onPickLogin={handlePickLogin}
         onInsertDraft={handleInsertDraft}
         loginProviders={loginProviders}
-        currentModelId={model.id}
+        currentModelKey={window.modelKey(model)}
         profileId={activeProfileId}
       />
 

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Custom `vertex-key` service tiers now use a registered extension command and actual request headers. A successful HTTP response without a Priority receipt is no longer shown as verified Priority. Live history remains available to the turn rail when adopting the upstream compacted-history reader.
+- The model picker now identifies the selected model by both provider and model ID, so a same-ID model from another provider is not marked as selected. The command palette also shows the selected provider's model name.
 
 ## [0.16.0] - 2026-11-29
 

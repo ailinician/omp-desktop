@@ -918,7 +918,7 @@ function Composer({ sessionId, sessionIds, onSend, onPick, planMode, onTogglePla
 // Recently used models pinned above the full list (#11).
 const RECENT_MODEL_LIMIT = 5;
 
-function CommandBridge({ open, onClose, onPick, onPickModel, currentModelId, profileId, onPickLogin, onInsertDraft, loginProviders, initialView = "commands" }) {
+function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, profileId, onPickLogin, onInsertDraft, loginProviders, initialView = "commands" }) {
   const [q, setQ]       = React.useState("");
   const [view, setView] = React.useState("commands");
   const inputRef = React.useRef(null);
@@ -970,21 +970,25 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelId, pro
   if (view === "models") {
     const modelHits = models.filter((m) => !q || fil(m.name) || fil(m.id));
     const recentHits = window.pickRecentModels(modelHits, recentKeys, RECENT_MODEL_LIMIT);
-    const modelRow = (m, group) => (
-      <button key={`${group}:${window.modelKey(m)}`}
-        className={`bridge-row ${m.id === currentModelId ? "active" : ""}`}
-        onClick={() => { onPickModel(m); onClose(); }}>
-        <span className="bridge-glyph">
-          {m.id === currentModelId
-            ? <Icon name="check" size={10} color="var(--accent)" />
-            : <Icon name="bolt"  size={10} color="var(--cyan)" />}
-        </span>
-        <span style={{ color: m.id === currentModelId ? "var(--accent)" : "var(--fg)" }}>{m.name}</span>
-        <span className="mono" style={{ color: "var(--fg-4)" }}>{m.id}</span>
-        <span style={{ color: "var(--fg-3)" }}>· {m.note}</span>
-        <span className="chip muted" style={{ marginLeft: "auto" }}>{m.latency}{OMP_TR("ms")}</span>
-      </button>
-    );
+    const modelRow = (m, group) => {
+      const key = window.modelKey(m);
+      const active = key === currentModelKey;
+      return (
+        <button key={`${group}:${key}`}
+          className={`bridge-row ${active ? "active" : ""}`}
+          onClick={() => { onPickModel(m); onClose(); }}>
+          <span className="bridge-glyph">
+            {active
+              ? <Icon name="check" size={10} color="var(--accent)" />
+              : <Icon name="bolt"  size={10} color="var(--cyan)" />}
+          </span>
+          <span style={{ color: active ? "var(--accent)" : "var(--fg)" }}>{m.name}</span>
+          <span className="mono" style={{ color: "var(--fg-4)" }}>{m.id}</span>
+          <span style={{ color: "var(--fg-3)" }}>· {m.note}</span>
+          <span className="chip muted" style={{ marginLeft: "auto" }}>{m.latency}{OMP_TR("ms")}</span>
+        </button>
+      );
+    };
     return (
       <div className="bridge-scrim" onClick={onClose}>
         <div className="bridge slide-in" onClick={(e) => e.stopPropagation()}>
@@ -1094,7 +1098,7 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelId, pro
   const cmdHits = cmds.filter((c) => matchesQuery(c, q));
   const groups  = {};
   cmdHits.forEach((c) => { (groups[c.group] = groups[c.group] || []).push(c); });
-  const activeModelName = models.find((m) => m.id === currentModelId)?.name ?? "–";
+  const activeModelName = models.find((m) => window.modelKey(m) === currentModelKey)?.name ?? "–";
 
   return (
     <div className="bridge-scrim" onClick={onClose}>
