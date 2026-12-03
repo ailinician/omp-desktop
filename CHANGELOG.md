@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - The five built-in right-rail cards can be reordered using drag handles or Settings → Rail → Card order. The order is remembered across tabs and app restarts; hiding a card keeps its saved position.
+- Multiple application windows can run separate conversations. Use New window or Ctrl+Shift+N; move a conversation with its tab's move button without restarting its agent, terminal or browser. Closing one window leaves the others running. Window positions, sizes and tab layouts reopen together, and settings remain shared.
 
 ### Fixed
 

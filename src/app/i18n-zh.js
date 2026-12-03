@@ -14,6 +14,19 @@
    stays as is.
    ═════════════════════════════════════════════════════════════════════ */
 window.OMP_I18N.add("zh", {
+  "New window": "新建窗口",
+  "Move conversation to new window": "将对话移至新窗口",
+  "Quit all windows": "退出所有窗口",
+  "Moving conversation…": "正在将对话移至新窗口…",
+  "Finish preparing attachments or annotations before moving.": "请先等待附件处理完成，或完成当前批注，再移动对话。",
+  "open another application window": "打开另一个应用窗口",
+  "move this conversation to a new window without restarting it": "将当前对话移至新窗口，不重启正在运行的任务",
+  "close all application windows": "退出所有应用窗口",
+  "Close this window with busy conversations?": "此窗口的对话仍在运行，要关闭吗？",
+  "Only this window's conversations will stop. Other windows keep running.": "只会停止此窗口中的对话，其他窗口继续运行。",
+  "close window": "关闭窗口",
+  "keep window": "保留窗口",
+  "keep tab": "保留标签页",
   // ── Settings page chrome (design/settings/page.jsx, controls.jsx) ──
   "Settings": "设置",
   "settings": "设置",

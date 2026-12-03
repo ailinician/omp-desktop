@@ -70,6 +70,10 @@ function useKeymap(bridge, profileId) {
   React.useEffect(() => {
     reload();
   }, [bridge, profileId]); // eslint-disable-line react-hooks/exhaustive-deps
+  React.useEffect(() => {
+    const changed = bridge?.onKeybindingsChanged?.(reload);
+    return () => changed?.stop();
+  }, [bridge, reload]);
 
   const setBinding = React.useCallback(async (action, keys) => {
     if (!bridge) return "no bridge";

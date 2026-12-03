@@ -91,7 +91,14 @@
     };
   }
 
+  function windowCloseConfirm(prefs, sessions) {
+    const confirm = quitConfirm(prefs, sessions);
+    if (!confirm) return null;
+    return { ...confirm, kind: "window", title: "Close this window with busy conversations?",
+      body: "Only this window's conversations will stop. Other windows keep running.", confirmLabel: "close window" };
+  }
+
   window.OMP_SESSION_PREFS = Object.freeze({
-    KEYS, fromTweaks, changedKeys, busyTabs, closeGuardArmed, tabCloseConfirm, quitConfirm,
+    KEYS, fromTweaks, changedKeys, busyTabs, closeGuardArmed, tabCloseConfirm, quitConfirm, windowCloseConfirm,
   });
 })();

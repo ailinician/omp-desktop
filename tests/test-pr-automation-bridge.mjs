@@ -61,6 +61,7 @@ function harness() {
     "app/transcript-merge.js",
     "adapter.js",
     "app/pr-automation.js",
+    "app/window-sessions.js",
   ]) {
     new Function("window", source(path))(w);
   }
@@ -97,6 +98,8 @@ function harness() {
     core: {
       async invoke(command, args) {
         if (command === "start_session") return "write";
+        if (command === "window_close_summary") return { sessions: [] };
+        if (command === "window_bootstrap") return { windowId: "main", restore: { tabs: [], active: null, skipped: [] }, transfer: null };
         if (command === "start_git_watch") return { branch: "feature", root: "/repo" };
         if (command === "stop_session") {
           journal.delete(args.sessionId);

@@ -259,6 +259,7 @@ function useBrowser({ bridge, activeSessionId, sessionIds, open: shown, setOpen,
     state, tabs, page, annotate, setAnnotate,
     pending, savePending, cancelPending,
     chips: _UB.chipsOf(chips, sid),
+    chipsIn: id => _UB.chipsOf(chips, id),
     ...chipActions, canvasRef, viewRef, sinkRef, ...act,
   };
 }

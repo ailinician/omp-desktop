@@ -4043,6 +4043,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tokio",
  "tungstenite",
  "windows-registry",
  "windows-sys 0.61.2",

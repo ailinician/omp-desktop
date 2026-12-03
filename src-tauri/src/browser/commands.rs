@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use super::annotate::CapturedImage;
 use super::view::{
@@ -244,10 +244,12 @@ impl BrowserManager {
 
 /// Run `action` on the session's open view, off the IPC thread.
 async fn with_view<T: Send + 'static>(
+    window: &WebviewWindow,
     app: AppHandle,
     session_id: String,
     action: impl FnOnce(&View) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    crate::windows::authorize(window, &session_id, false)?;
     crate::off_ipc(move || {
         let view = app.state::<BrowserManager>().panel(&session_id)?;
         action(&view)
@@ -259,6 +261,7 @@ async fn with_view<T: Send + 'static>(
 /// message of this open, in order, until the panel closes or reopens.
 #[tauri::command]
 pub async fn browser_open_panel(
+    window: WebviewWindow,
     session_id: String,
     width: u32,
     height: u32,
@@ -266,6 +269,7 @@ pub async fn browser_open_panel(
     events: Channel<InvokeResponseBody>,
     app: AppHandle,
 ) -> Result<(), String> {
+    crate::windows::authorize(&window, &session_id, false)?;
     crate::off_ipc(move || {
         let emit = Arc::new(TauriBrowserEmit(events));
         app.state::<BrowserManager>()
@@ -275,56 +279,61 @@ pub async fn browser_open_panel(
 }
 
 #[tauri::command]
-pub async fn browser_close_panel(session_id: String, app: AppHandle) -> Result<(), String> {
+pub async fn browser_close_panel(window: WebviewWindow, session_id: String, app: AppHandle) -> Result<(), String> {
+    crate::windows::authorize(&window, &session_id, false)?;
     crate::off_ipc(move || app.state::<BrowserManager>().close_panel(&session_id)).await?
 }
 
 #[tauri::command]
 pub async fn browser_resize(
+    window: WebviewWindow,
     session_id: String,
     width: u32,
     height: u32,
     dpr: f64,
     app: AppHandle,
 ) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.resize(width, height, dpr)).await
+    with_view(&window, app, session_id, move |v| v.resize(width, height, dpr)).await
 }
 
 #[tauri::command]
 pub async fn browser_navigate(
+    window: WebviewWindow,
     session_id: String,
     url: String,
     app: AppHandle,
 ) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.navigate(&url)).await
+    with_view(&window, app, session_id, move |v| v.navigate(&url)).await
 }
 
 #[tauri::command]
-pub async fn browser_history(session_id: String, delta: i32, app: AppHandle) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.history(delta)).await
+pub async fn browser_history(window: WebviewWindow, session_id: String, delta: i32, app: AppHandle) -> Result<(), String> {
+    with_view(&window, app, session_id, move |v| v.history(delta)).await
 }
 
 #[tauri::command]
-pub async fn browser_tab_new(session_id: String, app: AppHandle) -> Result<(), String> {
-    with_view(app, session_id, View::tab_new).await
+pub async fn browser_tab_new(window: WebviewWindow, session_id: String, app: AppHandle) -> Result<(), String> {
+    with_view(&window, app, session_id, View::tab_new).await
 }
 
 #[tauri::command]
 pub async fn browser_tab_close(
+    window: WebviewWindow,
     session_id: String,
     target_id: String,
     app: AppHandle,
 ) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.tab_close(&target_id)).await
+    with_view(&window, app, session_id, move |v| v.tab_close(&target_id)).await
 }
 
 #[tauri::command]
 pub async fn browser_tab_activate(
+    window: WebviewWindow,
     session_id: String,
     target_id: String,
     app: AppHandle,
 ) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.tab_activate(&target_id)).await
+    with_view(&window, app, session_id, move |v| v.tab_activate(&target_id)).await
 }
 
 /// Synchronous on purpose: it only queues the event, and invocations from
@@ -332,10 +341,12 @@ pub async fn browser_tab_activate(
 /// per event could reorder a press and its release).
 #[tauri::command]
 pub fn browser_input(
+    window: WebviewWindow,
     session_id: String,
     event: InputEvent,
     browser: State<'_, BrowserManager>,
 ) -> Result<(), String> {
+    crate::windows::authorize(&window, &session_id, false)?;
     browser.panel(&session_id)?.input(&event)
 }
 
@@ -343,33 +354,37 @@ pub fn browser_input(
 /// the panel's next frame may follow (see `view/frames.rs`).
 #[tauri::command]
 pub fn browser_frame_ack(
+    window: WebviewWindow,
     session_id: String,
     seq: u64,
     browser: State<'_, BrowserManager>,
 ) -> Result<(), String> {
+    crate::windows::authorize(&window, &session_id, false)?;
     browser.panel(&session_id)?.frame_ack(seq);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn browser_annotate(session_id: String, on: bool, app: AppHandle) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.annotate(on)).await
+pub async fn browser_annotate(window: WebviewWindow, session_id: String, on: bool, app: AppHandle) -> Result<(), String> {
+    with_view(&window, app, session_id, move |v| v.annotate(on)).await
 }
 
 #[tauri::command]
 pub async fn browser_capture(
+    window: WebviewWindow,
     session_id: String,
     rect: Rect,
     app: AppHandle,
 ) -> Result<CapturedImage, String> {
-    with_view(app, session_id, move |v| v.capture(&rect)).await
+    with_view(&window, app, session_id, move |v| v.capture(&rect)).await
 }
 
 #[tauri::command]
 pub async fn browser_scroll_to(
+    window: WebviewWindow,
     session_id: String,
     rect: Rect,
     app: AppHandle,
 ) -> Result<(), String> {
-    with_view(app, session_id, move |v| v.scroll_to(&rect)).await
+    with_view(&window, app, session_id, move |v| v.scroll_to(&rect)).await
 }

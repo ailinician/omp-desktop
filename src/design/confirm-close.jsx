@@ -59,13 +59,13 @@ function ConfirmCloseDialog({ confirm, onAnswer }) {
   return (
     <div className="bridge-scrim" onClick={() => onAnswer(false)} style={{ paddingTop: "18vh" }}>
       <div className="close-confirm-panel" ref={panelRef} tabIndex={-1} role="alertdialog" aria-modal="true"
-        aria-label={confirm.title} onClick={e => e.stopPropagation()}>
+        aria-label={OMP_TR(confirm.title)} onClick={e => e.stopPropagation()}>
         <div className="close-confirm-head">
           <_CCIcon name="warn" size={13} color="var(--amber)" />
-          <span className="mono" style={{ color: "var(--fg-2)" }}>{confirm.title}</span>
+          <span className="mono" style={{ color: "var(--fg-2)" }}>{OMP_TR(confirm.title)}</span>
         </div>
         <div className="close-confirm-body">
-          <div>{confirm.body}</div>
+          <div>{OMP_TR(confirm.body)}</div>
           <ul className="close-confirm-tabs">
             {confirm.tabs.map(tab => (
               <li key={tab.id} className="close-confirm-tab mono">
@@ -77,9 +77,9 @@ function ConfirmCloseDialog({ confirm, onAnswer }) {
         </div>
         <div className="close-confirm-foot">
           <button className="btn ghost" ref={keepRef} onClick={() => onAnswer(false)}>
-            {confirm.kind === "quit" ? "keep running" : "keep tab"}
+            {OMP_TR(confirm.kind === "quit" ? "keep running" : confirm.kind === "window" ? "keep window" : "keep tab")}
           </button>
-          <button className="btn outlined danger" onClick={() => onAnswer(true)}>{confirm.confirmLabel}</button>
+          <button className="btn outlined danger" onClick={() => onAnswer(true)}>{OMP_TR(confirm.confirmLabel)}</button>
         </div>
       </div>
     </div>

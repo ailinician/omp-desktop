@@ -39,7 +39,7 @@ function TabLabel({ tab, className, title }) {
   );
 }
 
-function TabGroupChip({ group, activeId, profileLabel, onSelect, onClose, onNewInProject, onRename, reorder }) {
+function TabGroupChip({ group, activeId, profileLabel, onSelect, onClose, onNewInProject, onRename, onMoveWindow, reorder }) {
   const [open, setOpen] = React.useState(false);
   // Member tab whose name is being edited inline (#32).
   const [renaming, setRenaming] = React.useState(null);
@@ -121,6 +121,8 @@ function TabGroupChip({ group, activeId, profileLabel, onSelect, onClose, onNewI
                   <Icon name="edit" size={9} />
                 </button>
               )}
+              {onMoveWindow && <button className="tab-close" title={OMP_TR("Move conversation to new window")}
+                onClick={() => { close(); onMoveWindow(t.id); }}><Icon name="layers" size={9} /></button>}
               {/* Stays open: the rest of the group is still listed, and when
                   fewer than two tabs remain the whole chip unmounts. */}
               <button className="tab-close" title={OMP_TR("close tab")} onClick={() => onClose?.(t.id)}>

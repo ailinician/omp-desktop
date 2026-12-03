@@ -30,6 +30,7 @@
   const DICTATION = LIVE.DICTATION;
   const { tsOf, mergeTranscript } = window.OMP_TRANSCRIPT;
   const OLDER = window.OMP_OLDER_HISTORY;
+  const WINDOWS = window.OMP_WINDOW_SESSIONS;
   // `state.olderHistory` of a tab with no compacted history to load (#85).
   const NO_OLDER_HISTORY = Object.freeze({ available: false, loading: false, error: null });
 
@@ -317,6 +318,26 @@
   // Last `session-<ms>` id handed out: two tabs started within one
   // millisecond (a restore spawns back to back) must still differ.
   let _lastSessionMs = 0;
+  let _windowInfo = null;
+  let _windowBoot = null;
+  let _windowTransfer = null;
+  let _transferCompleting = null;
+  const _movingSessions = new Set();
+  let _startupDone = Promise.resolve();
+  const _answering = new Map();
+
+  function _answerPending(id, delta) {
+    const count = (_answering.get(id) ?? 0) + delta;
+    if (count > 0) _answering.set(id, count); else _answering.delete(id);
+  }
+
+  function _ensureWindow() {
+    if (!_windowBoot) {
+      _windowBoot = window.__TAURI__.core.invoke("window_bootstrap", { restoreTabs: sessionPrefs.restoreTabs === true })
+        .then(info => { _windowInfo = info; return info; });
+    }
+    return _windowBoot;
+  }
 
   // ── ID-keyed response correlation ─────────────────────────────────────────
   // Used by _sendWithResponse to correlate commands that need a typed reply.
@@ -366,7 +387,7 @@
       throw new Error("Custom Vertex tiers require the snapcompact-guard extension.");
     }
     const sessionId = activeSessionId;
-    const requestId = `tier-${_nextCmdId++}`;
+    const requestId = `tier-${_windowInfo.windowId}-${_nextCmdId++}`;
     let timer;
     const applied = new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("Custom service tier acknowledgment timed out.")), QUICK_CMD_TIMEOUT_MS);
@@ -398,7 +419,7 @@
         reject(new Error("Not connected"));
         return;
       }
-      const id = commandId = `${idPrefix}${_nextCmdId++}`;
+      const id = commandId = `${idPrefix}${_windowInfo.windowId}-${_nextCmdId++}`;
       let timer;
       if (timeout > 0) {
         timer = setTimeout(() => {
@@ -409,6 +430,7 @@
         }, timeout);
       }
       _pendingResponses.set(id, {
+        sessionId: activeSessionId,
         resolve(data) { clearTimeout(timer); resolve(data); },
         reject(err)   { clearTimeout(timer); reject(err);   },
       });
@@ -501,6 +523,10 @@
       transcriptMax:   MINIMAP_MAX,
       // The tab on screen whose omp is restarting, or null (`_restartingTab`).
       restartingTab:   _restartingTab(),
+      movingTab: _movingSessions.values().next().value ?? null,
+      windowTransfer: _windowTransfer,
+      windowId: _windowInfo?.windowId ?? null,
+      adoptingTab: _windowInfo?.transfer?.tab.id ?? null,
       dictationCompleted: _dictationCompleted,
       // Tab list — derived from session registry, not per-session state.
       // Each entry carries the guard `runState` and the dot's
@@ -579,10 +605,14 @@
   // (an error string meant for display).
   async function _invokeResult(cmd, args) {
     if (!window.__TAURI__) return { ok: false, error: "not connected" };
+    const answering = cmd === "approval_approve_and_grant" ? args.sessionId : null;
+    if (answering) _answerPending(answering, 1);
     try {
       return { ok: true, value: await window.__TAURI__.core.invoke(cmd, args) };
     } catch (err) {
       return { ok: false, error: String(err?.message ?? err) };
+    } finally {
+      if (answering) _answerPending(answering, -1);
     }
   }
 
@@ -771,12 +801,16 @@
   // may be a function of the settled bubble, for a reply that depends on it.
   async function _resolveAsk(id, patch, payload) {
     const sessionId = activeSessionId;
+    if (_movingSessions.has(sessionId)) return false;
     const bubble = _settleAsk(id, patch);
     if (!bubble) return false;
-    const reply = typeof payload === "function" ? payload(bubble) : payload;
-    const delivered = await _send({ type: "extension_ui_response", id, ...reply });
-    if (!delivered) _patchSessionBubble(sessionId, bubble, _reopenAsk, true);
-    return delivered;
+    _answerPending(sessionId, 1);
+    try {
+      const reply = typeof payload === "function" ? payload(bubble) : payload;
+      const delivered = await _send({ type: "extension_ui_response", id, ...reply });
+      if (!delivered) _patchSessionBubble(sessionId, bubble, _reopenAsk, true);
+      return delivered;
+    } finally { _answerPending(sessionId, -1); }
   }
 
   // Append a synthetic assistant note (process exited, startup failed,
@@ -921,7 +955,10 @@
   }
 
   function _layoutNow() {
-    return window.OMP_PROJECT_NAV.tabLayout([...sessionRegistry.values()], activeSessionId);
+    const entries = [...sessionRegistry.values()];
+    const layout = window.OMP_PROJECT_NAV.tabLayout(entries, activeSessionId);
+    for (let i = 0; i < entries.length; i++) layout.tabs[i].id = entries[i].id;
+    return layout;
   }
 
   /** Write the open-tab layout if it changed since the last one (see
@@ -1459,6 +1496,7 @@
    *  `start_session` installed the fresh incarnation under the same id, it
    *  would reap the *new* process instead of the dead one. */
   function _killSessionProcess(id, { stopped: alreadyStopped = false } = {}) {
+    WINDOWS.forgetDrafts(id);
     if (id === activeSessionId) {
       _cancelLiveRequests();
       state.liveVoice = LIVE.EMPTY;
@@ -1481,6 +1519,7 @@
    *  Every path that removes a tab from `sessionRegistry` goes through here;
    *  a respawn uses `_killSessionProcess`, which keeps the browser and shell. */
   function _closeTab(id) {
+    WINDOWS.forgetDrafts(id);
     if (id === activeSessionId) {
       _cancelLiveRequests();
       state.liveVoice = LIVE.EMPTY;
@@ -1664,6 +1703,7 @@
     if (!window.__TAURI__) return { ok: false, error: "not connected" };
     const entry = sessionRegistry.get(id);
     if (!entry) return { ok: false, error: "unknown tab" };
+    if (_movingSessions.has(id)) return { ok: false, deferred: true, error: "Conversation is moving to another window." };
     const what = fresh ? "Profile switch" : "Approval mode change";
     // Re-entrancy: this call spans two awaits, and a second respawn of the
     // same tab would read `wasActive` as false (call 1 already nulled the
@@ -2041,8 +2081,9 @@
   async function _startProjectSession(cwd, {
     resume = null, name = null, profile, activate = true, remember = true,
   }) {
+    const info = await _ensureWindow();
     _lastSessionMs = Math.max(Date.now(), _lastSessionMs + 1);
-    const id = `session-${_lastSessionMs}`;
+    const id = `session-${info.windowId}-${_lastSessionMs}`;
     const tabName = name || _tabNameFor(cwd, resume ? "resumed" : "new session");
     const color = resume ? "var(--cyan)" : "var(--lilac)";
     // Register in tab list before starting omp so the tab shows immediately.
@@ -2235,17 +2276,34 @@
    *  retried; when the tabs are exactly what the restore produced, arming
    *  adopts the layout as already written, so the file keeps them until the
    *  first real change (#34). Details: docs/architecture/reopening-tabs.md. */
-  async function _restoreOpenTabs() {
+  async function _restoreOpenTabs(info) {
     const notes = [];
     const restored = []; // ids this restore registered, in order
     let autoActive = null; // the restored tab this restore activated
     try {
+      for (const error of info.errors ?? []) notes.push(error);
+      if (info.transfer) {
+        const { token, tab } = info.transfer;
+        const snapshot = JSON.parse(info.transfer.snapshot);
+        WINDOWS.restoreDrafts(tab.id, snapshot.extra.ui ?? {});
+        sessionRegistry.set(tab.id, tab);
+        const cached = WINDOWS.unpackSnapshot(snapshot.session);
+        if (cached) sessionSnapshots.set(tab.id, cached);
+        _msgSeq = Math.max(_msgSeq, snapshot.messageSeq);
+        promptHistories.set(tab.id, snapshot.promptHistory);
+        restored.push(tab.id);
+        await _attachGitListener(tab.id);
+        await _switchToSession(tab.id);
+        autoActive = activeSessionId;
+        _windowTransfer = { token, sessionId: tab.id, extra: snapshot.extra };
+        return;
+      }
       // Settings → Session "Reopen tabs" off: open nothing and leave the
       // file as it is. The arming below adopts the empty layout as
       // written, so open-tabs.json is first rewritten at the first real
       // tab change, and normal persistence goes on from there.
       if (!sessionPrefs.restoreTabs) return;
-      const saved = await _invokeSafe("open_tabs_load", undefined, null);
+      const saved = info.restore;
       if (!saved) return;
       if (saved.skipped.length > 0) {
         notes.push(
@@ -2289,6 +2347,105 @@
       _layoutArmed = true;
       notify();
     }
+  }
+
+  async function _attachGitListener(id) {
+    let seen = 0;
+    const unlisten = await window.__TAURI__.event.listen(`git://branch/${id}`, ev => {
+      ++seen;
+      const entry = sessionRegistry.get(id);
+      if (entry) sessionRegistry.set(id, { ...entry, branch: ev.payload });
+      notify();
+    });
+    _dropGitListener(id);
+    gitListeners.set(id, unlisten);
+    const generation = seen;
+    const entry = sessionRegistry.get(id);
+    if (entry?.path) {
+      const git = await _invokeSafe("session_git_state", { sessionId: id }, null);
+      if (git && seen === generation && sessionRegistry.has(id)) {
+        sessionRegistry.set(id, { ...sessionRegistry.get(id), branch: git.branch, repoRoot: git.root });
+      }
+    }
+  }
+
+  async function _forgetMovedSession(id) {
+    const wasActive = id === activeSessionId;
+    sessionRegistry.delete(id);
+    sessionSnapshots.delete(id);
+    promptHistories.delete(id);
+    WINDOWS.forgetDrafts(id);
+    _trackerEvidence.delete(id);
+    _modeRestartMissed.delete(id);
+    _olderHistoryLoads.delete(id);
+    _notedStartupErrors.delete(id);
+    respawnVoice.delete(id);
+    _dropGitListener(id);
+    _dictationCompleted = _dictationCompleted.filter(item => item.sessionId !== id);
+    for (const [key, pending] of _pendingResponses) {
+      if (pending.sessionId !== id) continue;
+      _pendingResponses.delete(key);
+      pending.reject(new Error("Conversation moved to another window."));
+    }
+    if (wasActive) {
+      await _detachActiveSession();
+      const remaining = [...sessionRegistry.keys()];
+      if (remaining.length) await _switchToSession(remaining[remaining.length - 1]);
+      else _syncRecentsProfile();
+    }
+    notify();
+  }
+
+  async function _moveSessionToNewWindow(id, extra = {}) {
+    if (!window.__TAURI__) return { ok: false, error: "Not connected" };
+    if (!sessionRegistry.has(id)) return { ok: false, error: "Unknown conversation" };
+    if (_movingSessions.size || _respawning.has(id) || _closingVoiceTabs.has(id)) {
+      return { ok: false, error: "A conversation is already moving, restarting, or closing." };
+    }
+    const current = id === activeSessionId;
+    const snapshotState = current ? state : sessionSnapshots.get(id);
+    if (snapshotState?.queueSending?.length || _answering.has(id) || (current && (_tierChanging || _liveStartPending || _liveStopPending || _dictationStartPending || _dictationStopPending))) {
+      return { ok: false, error: "Wait for pending input to finish before moving this conversation." };
+    }
+    _movingSessions.add(id);
+    notify();
+    try {
+      await _switchPromise;
+      if (!sessionRegistry.has(id)) return { ok: false, error: "Conversation closed" };
+      if (id === activeSessionId) _saveCurrentSession(_trackerEvidence.get(id) ?? null);
+      const snapshot = {
+        session: WINDOWS.packSnapshot(sessionSnapshots.get(id)),
+        promptHistory: promptHistories.get(id) ?? [],
+        messageSeq: _msgSeq,
+        extra: { ...extra, ui: WINDOWS.captureDrafts(id) },
+      };
+      const target = await window.__TAURI__.core.invoke("window_move_session", {
+        sessionId: id, tab: sessionRegistry.get(id), snapshot: JSON.stringify(snapshot),
+      });
+      await _forgetMovedSession(id);
+      return { ok: true, windowId: target };
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error) };
+    } finally {
+      _movingSessions.delete(id);
+      notify();
+    }
+  }
+
+  function _completeWindowTransfer(token) {
+    if (_transferCompleting) return _transferCompleting;
+    if (_windowTransfer?.token !== token) return Promise.resolve({ ok: false, error: "Unknown window transfer" });
+    const transfer = _windowTransfer;
+    _transferCompleting = _invokeResult("window_transfer_ready", { token }).then(async result => {
+      _windowTransfer = null;
+      _windowInfo.transfer = null;
+      if (!result.ok) {
+        await _forgetMovedSession(transfer.sessionId);
+        _reportOpenFailure(new Error(result.error));
+      } else { notify(); void _applyApprovalModes(); }
+      return result;
+    }).finally(() => { _transferCompleting = null; });
+    return _transferCompleting;
   }
 
   // ── RPC line handler ──────────────────────────────────────────────────────
@@ -2482,7 +2639,7 @@
         provider: m.provider,
         note:     m.provider,
         latency:  0,
-        current:  state.rpcState?.model?.id === m.id,
+        current: state.rpcState?.model?.id === m.id && state.rpcState?.model?.provider === m.provider,
       }));
       notify();
       console.log(`[live] models loaded (${state.models.length}) for session '${activeSessionId}'`);
@@ -3405,7 +3562,7 @@
       };
     }
     if (rpcState.model && state.models.length > 0) {
-      state.models = state.models.map(m => ({ ...m, current: m.id === rpcState.model.id }));
+      state.models = state.models.map(m => ({ ...m, current: m.id === rpcState.model.id && m.provider === rpcState.model.provider }));
     }
     if (rpcState.todoPhases?.length > 0) {
       state.kanban   = window.buildKanban(rpcState.todoPhases);
@@ -3788,18 +3945,24 @@
    *  path (`kill_child_processes`) — after confirming busy tabs, read
    *  against a fresh tracker snapshot. Both guard flags are cleared first,
    *  so Rust lets this close through. */
-  async function _requestQuit() {
+  async function _requestQuit(all = false) {
     if (_quitting || !window.__TAURI__) return;
     if (sessionPrefs.confirmBusyClose) await _refreshAttention();
     if (_quitting) return;
-    const confirm = PREFS.quitConfirm(sessionPrefs, _sessionsView());
+    const sessions = all
+      ? (await window.__TAURI__.core.invoke("window_close_summary", { all: true })).sessions
+      : _sessionsView();
+    const confirm = all ? PREFS.quitConfirm(sessionPrefs, sessions) : PREFS.windowCloseConfirm(sessionPrefs, sessions);
     if (confirm && !(await _askClose(confirm))) return;
     if (_quitting) return; // a second request confirmed meanwhile
     _quitting = true;
     try {
-      await window.__TAURI__.core.invoke("set_close_guard", { armed: false, enabled: false });
-      _closeGuardSent = { armed: false, enabled: false };
-      await window.__TAURI__.window.getCurrentWindow().close();
+      if (all) await window.__TAURI__.core.invoke("window_quit_all");
+      else {
+        await window.__TAURI__.core.invoke("set_close_guard", { armed: false, enabled: false });
+        _closeGuardSent = { armed: false, enabled: false };
+        await window.__TAURI__.window.getCurrentWindow().close();
+      }
     } catch (e) {
       console.error("[live] closing the window failed:", e);
       _quitting = false;
@@ -3843,7 +4006,7 @@
    *  shapes are pure and tested in test-message-queue.mjs. */
   function _sendQueued(kind, text, images, send) {
     const origin = activeSessionId;
-    if (!origin || _tabRestarting()) return Promise.resolve(false);
+    if (!origin || _tabRestarting() || _movingSessions.has(origin)) return Promise.resolve(false);
     const id = ++_queueSendSeq;
     _disarmAutoRename(text);
     _recordPrompt(text);
@@ -3964,7 +4127,7 @@
    *  time the prompt arrives; idle, omp ignores it and runs the prompt.
    *  Refused (`false`, nothing shown or sent) while the tab restarts. */
   function _sendPrompt(text, images, streamingBehavior) {
-    if (_tabRestarting()) return Promise.resolve(false);
+    if (_tabRestarting() || _movingSessions.has(activeSessionId)) return Promise.resolve(false);
     state.messages = [...state.messages, { kind: "user", time: timeNow(), text, images: images ?? [] }];
     _disarmAutoRename(text);
     _recordPrompt(text);
@@ -4327,6 +4490,14 @@
   window.OMP_BRIDGE = {
     get isConnected() { return !!window.__TAURI__ && !!activeSessionId; },
     get activeSessionId() { return activeSessionId; },
+    get windowId() { return _windowInfo?.windowId ?? null; },
+    get adoptingTab() { return _windowInfo?.transfer?.tab.id ?? null; },
+    newWindow() { return _invokeResult("window_new"); },
+    moveSessionToNewWindow: _moveSessionToNewWindow,
+    completeWindowTransfer: _completeWindowTransfer,
+    quitAllWindows() { return _requestQuit(true); },
+    onKeybindingsChanged(callback) { return _listen("keybindings://changed", callback); },
+    isMovingSession(id = activeSessionId) { return _movingSessions.has(id); },
     waitForActivation() { return _switchPromise; },
 
     // Native realtime voice is independent of the persisted chat transcript.
@@ -4396,6 +4567,10 @@
         );
       };
       if (!ready()) return false;
+      const all = (await window.__TAURI__.core.invoke("window_close_summary", { all: true })).sessions;
+      const entry = sessionRegistry.get(sessionId);
+      if (all.some(tab => tab.id !== sessionId && TURN.isBusyRunState(tab.runState)
+        && (entry.repoRoot ? tab.repoRoot === entry.repoRoot : tab.path === entry.path))) return false;
       // Re-read Rust's current branch/HEAD immediately before the handoff;
       // a displayed snapshot is not permission to fix a different revision.
       const latest = await window.__TAURI__.core.invoke(
@@ -4506,6 +4681,7 @@
       const imgs = images ?? [];
       if (!text) return { ok: false, error: "Describe the goal first." };
       if (_tabRestarting()) return { ok: false, error: "omp is restarting in this tab. Send your message again once it is back." };
+      if (_movingSessions.has(activeSessionId)) return { ok: false, error: "Conversation is moving to another window." };
       const message = String(prompt ?? "").trim() || text;
       const origin = activeSessionId;
       if (!origin) return { ok: false, error: "Not connected" };
@@ -5067,7 +5243,7 @@
      *  `remote` one gets a local branch tracking it). The HEAD watcher then
      *  reports the new branch (`git://branch/{id}`). */
     gitSwitchBranch(name, remote) {
-      return _gitBrowserInvoke("workspace_switch_branch", { name, remote });
+      return _gitBrowserInvoke("workspace_switch_branch", { sessionId: activeSessionId, name, remote });
     },
 
     /** A file of the active tab's project for the preview (issue #39):
@@ -5503,6 +5679,8 @@
         await window.OMP_BRIDGE.activateSession(open);
         return open;
       }
+      const existing = await window.__TAURI__.core.invoke("window_focus_session", { sessionFile: session.path, profile });
+      if (existing) return existing;
       return _openReported(session.cwd || "", {
         resume: session.path, name: session.title, profile,
       });
@@ -5650,6 +5828,7 @@
      *  tab visible so the user can retry. */
     async closeSession(id) {
       if (!sessionRegistry.has(id) || _closingVoiceTabs.has(id)) return false;
+      if (_movingSessions.has(id)) return false;
       _closingVoiceTabs.add(id);
       try {
         if (id === activeSessionId && (state.dictation.active || _dictationStopPending || state.liveVoice.active)) {
@@ -5822,6 +6001,15 @@
 
   // ── Connect to Tauri IPC ──────────────────────────────────────────────────
   if (window.__TAURI__) {
+    _listen("profiles://changed", () => { void _refreshProfiles(); });
+    _listen("approval-mode://changed", () => { void _refreshApprovalModes(); });
+    _listen("window://activate-session", payload => {
+      void _startupDone.then(() => {
+        const id = sessionRegistry.has(payload.sessionId) ? payload.sessionId
+          : window.OMP_PROJECT_NAV.findConversationTab([...sessionRegistry.values()], payload.sessionFile, payload.profile ?? DEFAULT_PROFILE_ID);
+        if (id) void window.OMP_BRIDGE.activateSession(id);
+      });
+    });
     document.documentElement.classList.add("tauri-native");
 
     // No tab at launch: `lib.rs::setup` spawns nothing. Load the persisted
@@ -5839,19 +6027,17 @@
     // The approval-mode view, alongside: the status bar and the restart
     // plan read it, and spawns never wait for it (Rust resolves the mode).
     void _refreshApprovalModes();
-    _refreshProfiles()
+    _startupDone = _refreshProfiles()
       .catch(e => console.error("[live] startup profile load failed:", e))
-      // Tab ids are never reused across a webview reload: anything Rust still
-      // holds now (omp children, shells) belongs to a previous document.
-      .then(() => _invokeSafe("close_all_tabs", {}))
-      .then(() => _restoreOpenTabs())
+      .then(_ensureWindow)
+      .then(_restoreOpenTabs)
       .catch(e => console.error("[live] restoring the open tabs failed:", e))
       .finally(_setupExternalOpens);
 
     // Busy-close confirmation for an OS close Rust held (`_requestQuit`),
     // and the guard's real state: a reloaded webview may find it armed by
     // the previous document.
-    window.__TAURI__.event.listen("window://close-requested", () => { void _requestQuit(); })
+    window.__TAURI__.event.listen("window://close-requested", ev => { void _requestQuit(ev.payload?.all === true); })
       .catch(e => console.error("[live] failed to listen for window close requests:", e));
     _syncCloseGuard(_sessionsView());
 

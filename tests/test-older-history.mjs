@@ -256,7 +256,7 @@ function harness(onCommand = () => {}) {
     timeNow: () => "00:00",
   };
   for (const file of ["app/slash-commands.js", "app/message-queue.js", "app/goal.js", "app/prompt-history.js", "app/session-title.js", "app/turn-status.js",
-    "app/session-prefs.js", "app/live-voice.js", "app/transcript-merge.js", "adapter.js", "app/older-history.js"]) {
+    "app/session-prefs.js", "app/live-voice.js", "app/transcript-merge.js", "adapter.js", "app/older-history.js", "app/window-sessions.js"]) {
     new Function("window", source(file))(w);
   }
   const timeout = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; };
@@ -272,6 +272,7 @@ function harness(onCommand = () => {}) {
     core: {
       async invoke(command, args) {
         if (command === "start_session") return "write";
+        if (command === "window_bootstrap") return { windowId: "main", restore: { tabs: [], active: null, skipped: [] }, transfer: null };
         if (command === "list_profiles") return { profiles: [{ id: "default", name: "default" }] };
         if (command === "replay_events") {
           return { dropped: false, events: (journal.get(args.sessionId) ?? []).filter(e => e.seq > args.afterSeq) };

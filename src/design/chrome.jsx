@@ -85,6 +85,7 @@ function TabBar({
   railOpen, onToggleRail,
   profiles = [],
   settings, onSelectSettings, onCloseSettings,
+  onNewWindow, onMoveWindow,
 }) {
   // Tabs can run under different profiles, so a tab whose profile is not the
   // built-in one is labelled with it — otherwise two tabs on the same folder
@@ -113,6 +114,7 @@ function TabBar({
               onClose={onClose}
               onNewInProject={onNewInProject}
               onRename={onRename}
+              onMoveWindow={onMoveWindow}
               reorder={reorder}
             />
           );
@@ -140,6 +142,8 @@ function TabBar({
             {profile && (
               <span className="chip muted tab-profile" title={`${OMP_TR("profile:")} ${profile}`}>{profile}</span>
             )}
+            {onMoveWindow && <button className="tab-close" title={OMP_TR("Move conversation to new window")}
+              onClick={e => { e.stopPropagation(); onMoveWindow(p.id); }}><Icon name="layers" size={9} /></button>}
             <button className="tab-close" onClick={e => { e.stopPropagation(); onClose?.(p.id); }}><Icon name="close" size={9} /></button>
           </div>
         );
@@ -163,6 +167,8 @@ function TabBar({
         </div>
       )}
       <div style={{ flex: 1 }} />
+      {onNewWindow && <button className="tab-add" title={`${OMP_TR("New window")} (${hintFor("desktop.window.new", "Ctrl+Shift+N")})`}
+        onClick={onNewWindow}><Icon name="layers" size={11} /></button>}
       {onToggleRail && (
         <button className={`tab-add ${railOpen ? "on" : ""}`}
           title={OMP_TR("ambient rail")}

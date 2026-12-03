@@ -21,6 +21,7 @@ function _FD_makeInput() {
 // Drafts not sent yet, per request id: the chat view remounts on a tab switch.
 const _FD_drafts = new Map();
 const _FD_DRAFTS_MAX = 16;
+window.OMP_WINDOW_SESSIONS.registerDraftStore("form-dialog", _FD_drafts);
 
 function _FD_saveDraft(id, draft) {
   _FD_drafts.delete(id);
@@ -213,8 +214,9 @@ function _FD_Summary({ msg, form, data }) {
 function FormDialog({ msg, onSubmit, onCancel }) {
   const form = msg.form;
   const done = msg.answered || msg.cancelled;
-  const [draft, setDraft] = React.useState(() => form ? (_FD_drafts.get(msg.id) ?? _FD.emptyDraft(form)) : []);
-  React.useEffect(() => { if (done) _FD_drafts.delete(msg.id); }, [done, msg.id]);
+  const draftId = window.OMP_WINDOW_SESSIONS.draftKey(msg.sessionId ?? window.OMP_BRIDGE?.activeSessionId, msg.id);
+  const [draft, setDraft] = React.useState(() => form ? (_FD_drafts.get(draftId) ?? _FD.emptyDraft(form)) : []);
+  React.useEffect(() => { if (done) _FD_drafts.delete(draftId); }, [done, draftId]);
   if (!form) {
     return (
       <div className="ask-dialog done form-dialog">
@@ -232,7 +234,7 @@ function FormDialog({ msg, onSubmit, onCancel }) {
   }
   if (done) return <_FD_Summary msg={msg} form={form} data={msg.data} />;
 
-  const update = next => { _FD_saveDraft(msg.id, next); setDraft(next); };
+  const update = next => { _FD_saveDraft(draftId, next); setDraft(next); };
   const errors = _FD.draftErrors(form, draft);
   const canSend = Object.keys(errors).length === 0;
   const fieldIndex = new Map(form.fields.map((field, index) => [field, index]));

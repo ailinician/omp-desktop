@@ -50,6 +50,7 @@ mod updater;
 mod voice_spectrum;
 mod widgets;
 mod workspace;
+mod windows;
 
 use agent::AgentBridge;
 use approval::RuleBook;
@@ -58,17 +59,18 @@ use external_open::OpenProjectState;
 use git_watcher::GitWatcherState;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, Url};
 
 /// Write a JSON command to a specific session's omp stdin.
 #[tauri::command]
 fn send_command(
+    window: tauri::WebviewWindow,
     session_id: String,
     json: String,
     bridge: State<'_, AgentBridge>,
 ) -> Result<(), String> {
+    windows::manager(window.app_handle()).authorize_rpc(window.label(), &session_id, &json)?;
     bridge.send(&session_id, &json)
 }
 
@@ -107,11 +109,11 @@ struct StartSessionArgs {
 /// started with (`"always-ask" | "write" | "yolo"`).
 #[tauri::command]
 fn start_session(
+    window: tauri::WebviewWindow,
     args: StartSessionArgs,
     bridge: State<'_, AgentBridge>,
     rule_book: State<'_, Arc<RuleBook>>,
     store: State<'_, Arc<profiles::ProfileStore>>,
-    widget_host: State<'_, Arc<widgets::WidgetHost>>,
     terminal: State<'_, Arc<terminal::TerminalManager>>,
     app: tauri::AppHandle,
 ) -> Result<String, String> {
@@ -119,6 +121,8 @@ fn start_session(
     if let Some(r) = args.resume.as_deref() {
         saved_sessions::validate_resume(&app, r, profile)?;
     }
+    windows::manager(&app).claim(window.label(), &args.session_id, &args.cwd, profile, args.resume.as_deref())?;
+    let widget_host = Arc::clone(app.state::<Arc<widgets::WidgetHost>>().inner());
     let cwd_opt = if args.cwd.is_empty() {
         None
     } else {
@@ -153,7 +157,7 @@ fn start_session(
         app,
         Arc::clone(rule_book.inner()),
     )?;
-    widget_host.session_started(&args.session_id, cwd_opt.map(Path::new));
+    widget_host.session_started(window.label(), &args.session_id, cwd_opt.map(Path::new));
     Ok(mode.as_str().to_string())
 }
 
@@ -207,10 +211,13 @@ fn list_profiles(store: State<'_, Arc<profiles::ProfileStore>>) -> ProfileList {
 /// keep their own — a profile is fixed at spawn.
 #[tauri::command]
 async fn set_startup_profile(
+    app: AppHandle,
     id: String,
     store: State<'_, Arc<profiles::ProfileStore>>,
 ) -> Result<(), String> {
-    with_blocking(&store, move |s| s.set_startup(&id)).await
+    with_blocking(&store, move |s| s.set_startup(&id)).await?;
+    app.emit("profiles://changed", ()).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Create a profile named `name`, deriving its id with [`slugify`] +
@@ -231,7 +238,7 @@ async fn create_profile(
     store: State<'_, Arc<profiles::ProfileStore>>,
 ) -> Result<profiles::Profile, String> {
     let home = app.path().home_dir().ok();
-    with_blocking(&store, move |s| {
+    let created = with_blocking(&store, move |s| {
         let created = s.create(&name)?;
         // Best-effort: the profile exists and is listed either way, and a
         // failure here only costs the in-app login path (the tab still
@@ -247,7 +254,9 @@ async fn create_profile(
         }
         Ok(created)
     })
-    .await
+    .await?;
+    app.emit("profiles://changed", ()).map_err(|e| e.to_string())?;
+    Ok(created)
 }
 
 /// Drop a profile's placeholder `models.yml` once it has real credentials.
@@ -276,11 +285,14 @@ async fn clear_profile_bootstrap(
 /// `profiles::ProfileStore::rename`.
 #[tauri::command]
 async fn rename_profile(
+    app: AppHandle,
     id: String,
     name: String,
     store: State<'_, Arc<profiles::ProfileStore>>,
 ) -> Result<profiles::Profile, String> {
-    with_blocking(&store, move |s| s.rename(&id, &name)).await
+    let profile = with_blocking(&store, move |s| s.rename(&id, &name)).await?;
+    app.emit("profiles://changed", ()).map_err(|e| e.to_string())?;
+    Ok(profile)
 }
 
 /// Unlist a profile (files stay on disk — see `profiles::ProfileStore::remove`).
@@ -288,10 +300,14 @@ async fn rename_profile(
 /// enforces that, since only it knows the tab set.
 #[tauri::command]
 async fn delete_profile(
+    app: AppHandle,
     id: String,
     store: State<'_, Arc<profiles::ProfileStore>>,
 ) -> Result<(), String> {
-    with_blocking(&store, move |s| s.remove(&id)).await
+    if windows::manager(&app).profile_in_use(&id) { return Err("Profile is in use by an open conversation".to_owned()); }
+    with_blocking(&store, move |s| s.remove(&id)).await?;
+    app.emit("profiles://changed", ()).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// List saved sessions from disk for `profile` (`~/.omp/agent/sessions`, or
@@ -357,13 +373,16 @@ async fn session_history(
 /// [`end_tabs`] and [`kill_child_processes`].
 #[tauri::command]
 fn stop_session(
+    window: tauri::WebviewWindow,
     session_id: String,
     bridge: State<'_, AgentBridge>,
     rule_book: State<'_, Arc<RuleBook>>,
     widget_host: State<'_, Arc<widgets::WidgetHost>>,
-) {
+) -> Result<(), String> {
+    windows::authorize(&window, &session_id, false)?;
     bridge.stop_session(&session_id, &rule_book);
     widget_host.session_closed(&session_id);
+    Ok(())
 }
 
 /// `stop_session`, but only while Rust's tracker reports the tab idle
@@ -372,16 +391,18 @@ fn stop_session(
 /// (`live.js` `_respawnSession` `ifIdle`).
 #[tauri::command]
 fn stop_session_if_idle(
+    window: tauri::WebviewWindow,
     session_id: String,
     bridge: State<'_, AgentBridge>,
     rule_book: State<'_, Arc<RuleBook>>,
     widget_host: State<'_, Arc<widgets::WidgetHost>>,
-) -> agent::ConditionalStop {
+) -> Result<agent::ConditionalStop, String> {
+    windows::authorize(&window, &session_id, false)?;
     let outcome = bridge.stop_session_if_idle(&session_id, &rule_book);
     if outcome.stopped {
         widget_host.session_closed(&session_id);
     }
-    outcome
+    Ok(outcome)
 }
 
 /// End tabs for good: their omp processes (with their session grants),
@@ -397,6 +418,7 @@ fn end_tabs<S: AsRef<str> + Sync>(app: &AppHandle, ids: &[S]) {
     for id in ids {
         let id = id.as_ref();
         bridge.stop_session(id, &rule_book);
+        windows::manager(app).forget(id);
         widgets.session_closed(id);
         watchers.stop(id);
     }
@@ -411,25 +433,12 @@ fn end_tabs<S: AsRef<str> + Sync>(app: &AppHandle, ids: &[S]) {
 /// Close a tab (the frontend's `closeSession`) — see [`end_tabs`]. `async` +
 /// `spawn_blocking`: reaping omp and killing the shell's processes block.
 #[tauri::command]
-async fn close_tab(session_id: String, app: AppHandle) -> Result<(), String> {
+async fn close_tab(session_id: String, window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if windows::manager(&app).owner(&session_id).is_none() { return Ok(()); }
+    windows::authorize(&window, &session_id, false)?;
     off_ipc(move || end_tabs(&app, &[session_id])).await
 }
 
-/// End every tab the backend knows. Called by the webview at boot, before
-/// it restores its tabs: tab ids are never reused across a reload, so
-/// whatever is registered then belongs to a previous document and would
-/// otherwise run on unseen. The terminal's registry is the tab set:
-/// [`start_session`] registers the tab before it spawns omp, and only
-/// [`end_tabs`] (or an app exit) unregisters it. Only the tabs registered at
-/// the start end: one started meanwhile keeps its terminal and browser.
-#[tauri::command]
-async fn close_all_tabs(app: AppHandle) -> Result<(), String> {
-    off_ipc(move || {
-        let ids = app.state::<Arc<terminal::TerminalManager>>().tab_ids();
-        end_tabs(&app, &ids);
-    })
-    .await
-}
 
 /// Start the tab's terminal shell, in the tab's folder (else the home
 /// folder) with the shell setting — see `terminal`. While one is starting or
@@ -437,12 +446,14 @@ async fn close_all_tabs(app: AppHandle) -> Result<(), String> {
 /// a shell (and killing an exited one's leftovers) blocks.
 #[tauri::command]
 async fn terminal_open(
+    window: tauri::WebviewWindow,
     session_id: String,
     cols: u16,
     rows: u16,
     app: AppHandle,
     terminal: State<'_, Arc<terminal::TerminalManager>>,
 ) -> Result<terminal::TerminalStatus, String> {
+    windows::authorize(&window, &session_id, true)?;
     with_blocking(&terminal, move |t| {
         t.open(terminal::TauriEmit(app), &session_id, cols, rows)
     })
@@ -474,12 +485,15 @@ fn terminal_replay(
 /// The webview rendered `bytes` of `instance`'s output (flow control).
 #[tauri::command]
 fn terminal_ack(
+    window: tauri::WebviewWindow,
     session_id: String,
     instance: u64,
     bytes: u64,
     terminal: State<'_, Arc<terminal::TerminalManager>>,
-) {
+) -> Result<(), String> {
+    windows::authorize(&window, &session_id, false)?;
     terminal.ack(&session_id, instance, bytes);
+    Ok(())
 }
 
 /// Type into the tab's terminal: `data` reaches the shell unchanged.
@@ -490,10 +504,12 @@ fn terminal_ack(
 /// async tasks (or `spawn_blocking` jobs) could reorder them.
 #[tauri::command]
 fn terminal_write(
+    window: tauri::WebviewWindow,
     session_id: String,
     data: String,
     terminal: State<'_, Arc<terminal::TerminalManager>>,
 ) -> Result<(), String> {
+    windows::authorize(&window, &session_id, false)?;
     terminal.write(&session_id, data)
 }
 
@@ -502,11 +518,13 @@ fn terminal_write(
 /// single non-blocking ioctl.
 #[tauri::command]
 fn terminal_resize(
+    window: tauri::WebviewWindow,
     session_id: String,
     cols: u16,
     rows: u16,
     terminal: State<'_, Arc<terminal::TerminalManager>>,
 ) -> Result<(), String> {
+    windows::authorize(&window, &session_id, false)?;
     terminal.resize(&session_id, cols, rows)
 }
 
@@ -640,7 +658,8 @@ fn session_status(session_id: String, bridge: State<'_, AgentBridge>) -> Option<
 /// queue, an event that races the startup drain costs one empty round-trip
 /// instead of needing request ids and acknowledgements.
 #[tauri::command]
-fn take_pending_open_projects(state: State<'_, OpenProjectState>) -> Vec<String> {
+fn take_pending_open_projects(window: tauri::WebviewWindow, app: AppHandle, state: State<'_, OpenProjectState>) -> Vec<String> {
+    if windows::manager(&app).focused().as_deref() != Some(window.label()) { return Vec::new(); }
     state.take_pending()
 }
 
@@ -785,26 +804,32 @@ fn approval_mode_get(modes: State<'_, Arc<ApprovalModeStore>>) -> ApprovalModeVi
 /// with. The frontend restarts the affected tabs; this only writes the file.
 #[tauri::command]
 async fn approval_mode_set_default(
+    app: AppHandle,
     mode: String,
     modes: State<'_, Arc<ApprovalModeStore>>,
 ) -> Result<ApprovalModeView, String> {
     let mode = mode.parse()?;
-    with_blocking(&modes, move |m| m.set_default(mode)).await
+    let view = with_blocking(&modes, move |m| m.set_default(mode)).await?;
+    app.emit("approval-mode://changed", ()).map_err(|e| e.to_string())?;
+    Ok(view)
 }
 
 /// Store (`Some`) or remove (`None`: follow the default) the approval mode
 /// for the absolute folder `project_root`.
 #[tauri::command]
 async fn approval_mode_set_project(
+    app: AppHandle,
     project_root: String,
     mode: Option<String>,
     modes: State<'_, Arc<ApprovalModeStore>>,
 ) -> Result<ApprovalModeView, String> {
     let mode = mode.as_deref().map(str::parse).transpose()?;
-    with_blocking(&modes, move |m| {
+    let view = with_blocking(&modes, move |m| {
         m.set_project(Path::new(&project_root), mode)
     })
-    .await
+    .await?;
+    app.emit("approval-mode://changed", ()).map_err(|e| e.to_string())?;
+    Ok(view)
 }
 
 /// List project-relative file/directory paths matching `query`, for the
@@ -881,20 +906,33 @@ struct GitWatch {
 /// simply won't update live.
 #[tauri::command]
 fn start_git_watch(
+    window: tauri::WebviewWindow,
     session_id: String,
     path: String,
     watcher: State<'_, GitWatcherState>,
     app: tauri::AppHandle,
-) -> GitWatch {
+) -> Result<GitWatch, String> {
+    windows::authorize(&window, &session_id, false)?;
     let p = std::path::Path::new(&path);
     let probe = git::probe(p);
+    windows::manager(&app).set_repo_root(&session_id, probe.root.clone());
     if let Some(h) = probe.head {
         let _ = watcher.start(&session_id, p, h, app);
     }
-    GitWatch {
+    Ok(GitWatch {
         branch: probe.branch,
         root: probe.root,
-    }
+    })
+}
+
+#[tauri::command]
+async fn session_git_state(window: tauri::WebviewWindow, session_id: String, app: AppHandle) -> Result<GitWatch, String> {
+    windows::authorize(&window, &session_id, true)?;
+    let path = windows::manager(&app).path(&session_id).ok_or("Conversation closed")?;
+    off_ipc(move || {
+        let probe = git::probe(Path::new(&path));
+        GitWatch { branch: probe.branch, root: probe.root }
+    }).await
 }
 
 /// Stop the HEAD watcher for a session.  No-op when none is active.
@@ -1012,7 +1050,9 @@ async fn workspace_reject(path: String, rel_path: String) -> Result<(), String> 
 /// `workspace::switch_branch`. `async` + `spawn_blocking`: `git switch`
 /// rewrites the work tree.
 #[tauri::command]
-async fn workspace_switch_branch(path: String, name: String, remote: bool) -> Result<(), String> {
+async fn workspace_switch_branch(window: tauri::WebviewWindow, session_id: String, path: String, name: String, remote: bool) -> Result<(), String> {
+    windows::authorize(&window, &session_id, false)?;
+    if windows::manager(window.app_handle()).repo_busy(&session_id) { return Err("A conversation in this repository is still working; wait before switching branches".to_owned()); }
     off_ipc(move || workspace::switch_branch(Path::new(&path), &name, remote)).await?
 }
 
@@ -1047,8 +1087,8 @@ async fn widgets_approve(
 /// What the rail shows: active tab, rail and window visibility, hidden
 /// cards. Validated by the host (malformed ids dropped, at most 64).
 #[tauri::command]
-fn widgets_set_view(view: widgets::ViewArgs, host: State<'_, Arc<widgets::WidgetHost>>) {
-    host.set_view(view);
+fn widgets_set_view(window: tauri::WebviewWindow, view: widgets::ViewArgs, host: State<'_, Arc<widgets::WidgetHost>>) {
+    host.set_window_view(window.label(), view);
 }
 
 /// Start the composer's voice spectrum (`voice://spectrum` frames of `bands`
@@ -1059,10 +1099,12 @@ fn widgets_set_view(view: widgets::ViewArgs, host: State<'_, Arc<widgets::Widget
 /// outside 8..=128.
 #[tauri::command]
 async fn voice_spectrum_start(
+    window: tauri::WebviewWindow,
     bands: u16,
     app: AppHandle,
     spectrum: State<'_, Arc<voice_spectrum::VoiceSpectrum>>,
 ) -> Result<(), String> {
+    windows::manager(&app).spectrum(window.label(), true);
     with_blocking(&spectrum, move |s| s.start(app, bands)).await
 }
 
@@ -1070,8 +1112,11 @@ async fn voice_spectrum_start(
 /// the device and joining its thread block.
 #[tauri::command]
 async fn voice_spectrum_stop(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
     spectrum: State<'_, Arc<voice_spectrum::VoiceSpectrum>>,
 ) -> Result<(), String> {
+    if windows::manager(&app).spectrum(window.label(), false) { return Ok(()); }
     with_blocking(&spectrum, |s| {
         s.stop();
         Ok(())
@@ -1091,8 +1136,8 @@ fn notify_sound_play(sound: String, volume: u8) -> Result<(), String> {
 
 /// Manual refresh of one card; a malformed id is ignored.
 #[tauri::command]
-fn widgets_refresh(plugin_id: String, host: State<'_, Arc<widgets::WidgetHost>>) {
-    host.refresh(&plugin_id);
+fn widgets_refresh(window: tauri::WebviewWindow, plugin_id: String, host: State<'_, Arc<widgets::WidgetHost>>) {
+    host.refresh_window(window.label(), &plugin_id);
 }
 
 /// Usage statistics for the "Usage" panel — see `stats::fetch`. Scoped to
@@ -1205,7 +1250,7 @@ async fn kb_mutate(
         + 'static,
 ) -> Result<keybindings::Payload, String> {
     let (home, resolved, env_dir) = kb_resolve(profile, store, app)?;
-    with_blocking(overlay, move |overlay| {
+    let payload = with_blocking(overlay, move |overlay| {
         let overlay_bindings = mutate(overlay)?;
         keybindings::payload_with_overlay(
             &home,
@@ -1215,7 +1260,9 @@ async fn kb_mutate(
             overlay.path(),
         )
     })
-    .await
+    .await?;
+    app.emit("keybindings://changed", ()).map_err(|e| e.to_string())?;
+    Ok(payload)
 }
 
 /// Return the current keybinding payload for `profile`.
@@ -1320,22 +1367,18 @@ async fn recent_projects_remove(
     with_blocking(&recents, move |s| s.remove(&key, &path)).await
 }
 
-/// The open-tab layout saved by the previous run (issue #17), minus tabs
-/// whose folder is gone — see `open_tabs::restorable`.
-#[tauri::command]
-async fn open_tabs_load(
-    tabs: State<'_, Arc<open_tabs::OpenTabsStore>>,
-) -> Result<open_tabs::Restore, String> {
-    with_blocking(&tabs, |s| Ok(s.load())).await
-}
 
 /// Replace the saved open-tab layout.
 #[tauri::command]
 async fn open_tabs_save(
+    window: tauri::WebviewWindow,
     layout: open_tabs::Layout,
-    tabs: State<'_, Arc<open_tabs::OpenTabsStore>>,
+    app: AppHandle,
 ) -> Result<(), String> {
-    with_blocking(&tabs, move |s| s.save(&layout)).await
+    let windows = Arc::clone(windows::manager(&app).inner());
+    windows.record_bounds(&window);
+    let label = window.label().to_owned();
+    off_ipc(move || windows.save_layout(&label, layout)).await?
 }
 
 /// `profile`'s most recently used model keys (`provider/modelId`), newest
@@ -1392,65 +1435,12 @@ pub(crate) fn kill_child_processes(app: &AppHandle) {
     }
 }
 
-/// "Ask before closing a busy tab" (#37, Settings → Session): whether a
-/// user's request to close the main window (or quit) must first be
-/// confirmed in the webview. Two flags from the webview (`live.js`
-/// `_syncCloseGuard`): `armed` while the setting is on and its own view of
-/// the tabs has one busy, and `enabled` while the setting is on. Enabled,
-/// the guard also holds while Rust's tracker (`remote::tracker`) has any
-/// session at work, so a turn a background tab started after the last
-/// re-arm is covered before the webview hears of it. Holding,
-/// [`handle_run_event`] keeps the close and emits [`CLOSE_REQUESTED_EVENT`];
-/// the webview clears both flags before it closes the window itself, so
-/// the exit then takes the usual path through [`kill_child_processes`].
-#[derive(Default)]
-struct CloseGuard {
-    armed: AtomicBool,
-    enabled: AtomicBool,
-}
-
-impl CloseGuard {
-    /// Whether a close (or a user's quit) is held now.
-    fn holds(&self) -> bool {
-        guard_holds(
-            self.armed.load(Ordering::SeqCst),
-            self.enabled.load(Ordering::SeqCst),
-            || remote::tracker::tracker().any_at_work(),
-        )
-    }
-}
-
-/// Payload-free: tells the webview a close was held for its confirmation.
+/// Forward a native close to the same window that owns the affected tabs.
 const CLOSE_REQUESTED_EVENT: &str = "window://close-requested";
 
-/// Set the [`CloseGuard`]'s two flags.
 #[tauri::command]
-fn set_close_guard(armed: bool, enabled: bool, guard: State<'_, CloseGuard>) {
-    guard.armed.store(armed, Ordering::SeqCst);
-    guard.enabled.store(enabled, Ordering::SeqCst);
-}
-
-/// The guard's rule: held while the webview armed it, or while the setting
-/// is on and the tracker has a session at work (read only then).
-fn guard_holds(armed: bool, enabled: bool, tracker_at_work: impl FnOnce() -> bool) -> bool {
-    armed || (enabled && tracker_at_work())
-}
-
-/// Whether a close of window `label` is held for the webview to confirm:
-/// only the main window's, and only while the guard `holds` (asked only for
-/// the main window).
-fn holds_close(label: &str, holds: impl FnOnce() -> bool) -> bool {
-    label == "main" && holds()
-}
-
-/// Whether a user's quit (`ExitRequested` with no code) is held for the
-/// webview to confirm: only while the main window still exists, and then
-/// only while the guard `holds` (asked only then). With the window gone
-/// there is nobody to confirm, and holding would leave the app running
-/// with no window: the last window's own close lands here too, and a tab
-/// can turn busy between that close and this exit.
-fn holds_exit(main_window_exists: bool, holds: impl FnOnce() -> bool) -> bool {
-    main_window_exists && holds()
+fn set_close_guard(window: tauri::WebviewWindow, app: AppHandle, armed: bool, enabled: bool) {
+    windows::manager(&app).set_guard(window.label(), armed, enabled);
 }
 
 /// The per-user folder the persistent stores live in, from Tauri's
@@ -1583,9 +1573,7 @@ fn setup(app: &tauri::App) {
         config_file("recent-projects.json"),
     )));
     // Open-tab layout for the next launch: <app_config_dir>/open-tabs.json.
-    app.manage(Arc::new(open_tabs::OpenTabsStore::new(config_file(
-        "open-tabs.json",
-    ))));
+    app.manage(Arc::new(windows::Windows::new(config_file("open-tabs.json"))));
     // Phone remote access: settings in <app_config_dir>/remote.json, devices
     // in remote-devices.json; started once from the saved settings.
     remote::bridge::install(app, resolved_config_dir.clone()); // `config_file` still borrows it
@@ -1633,7 +1621,7 @@ fn single_instance_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         // The file manager is the caller, not the user: an open forwarded
         // into a minimised or buried window would otherwise add its tab
         // out of sight and read as a no-op.
-        if let Some(win) = app.get_webview_window("main") {
+        if let Some(win) = windows::focused_window(app) {
             let _ = win.unminimize();
             let _ = win.set_focus();
         }
@@ -1658,7 +1646,6 @@ fn with_plugins_and_state(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder
         .manage(GitWatcherState::new())
         .manage(OpenProjectState::new())
         .manage(updater::UpdaterState::default())
-        .manage(CloseGuard::default())
         .manage(Arc::new(voice_spectrum::VoiceSpectrum::default()))
 }
 
@@ -1697,7 +1684,13 @@ pub fn run() {
             browser_set_path,
             browser_pick_path,
             close_tab,
-            close_all_tabs,
+            windows::window_bootstrap,
+            windows::window_new,
+            windows::window_move_session,
+            windows::window_transfer_ready,
+            windows::window_close_summary,
+            windows::window_focus_session,
+            windows::window_quit_all,
             browser::commands::browser_open_panel,
             browser::commands::browser_close_panel,
             browser::commands::browser_resize,
@@ -1718,6 +1711,7 @@ pub fn run() {
             open_project,
             take_pending_open_projects,
             start_git_watch,
+            session_git_state,
             stop_git_watch,
             open_url_external,
             list_saved_sessions,
@@ -1766,7 +1760,6 @@ pub fn run() {
             recent_projects_list,
             recent_projects_touch,
             recent_projects_remove,
-            open_tabs_load,
             open_tabs_save,
             model_usage_list,
             app_update_check,
@@ -1801,29 +1794,50 @@ pub fn run() {
 fn handle_run_event(app: &AppHandle, event: tauri::RunEvent) {
     match &event {
         tauri::RunEvent::Exit => kill_child_processes(app),
-        // The OS close (title-bar menu, Alt+F4, taskbar) of a window the
-        // [`CloseGuard`] holds: the webview confirms, then closes it itself.
-        tauri::RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::CloseRequested { api, .. },
-            ..
-        } if holds_close(label, || app.state::<CloseGuard>().holds()) => {
-            api.prevent_close();
-            announce_held_close(app);
+        tauri::RunEvent::WindowEvent { label, event, .. } if open_tabs::is_window_label(label) => {
+            let registry = windows::manager(app);
+            match event {
+                tauri::WindowEvent::Focused(true) => {
+                    registry.focus(label);
+                    app.state::<Arc<widgets::WidgetHost>>().focus_window(label);
+                    remote::bridge::ownership_changed(app);
+                }
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    if let Some(window) = app.get_webview_window(label) { registry.record_bounds(&window); }
+                }
+                tauri::WindowEvent::CloseRequested { api, .. } if !registry.is_closing(label) => {
+                    api.prevent_close();
+                    if registry.holds(label) { announce_held_close(app, label, false); }
+                    else if let Some(window) = app.get_webview_window(label) {
+                        registry.record_bounds(&window);
+                        registry.begin_close(label);
+                        let registry = Arc::clone(registry.inner());
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(error) = registry.persist() { eprintln!("[omp-desktop] saving window: {error}"); }
+                            let _ = window.close();
+                        });
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    let registry = Arc::clone(registry.inner());
+                    let app = app.clone();
+                    let label = label.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let ids = registry.remove_window(&label);
+                        end_tabs(&app, &ids);
+                        app.state::<Arc<widgets::WidgetHost>>().window_closed(&label);
+                        if !registry.spectrum(&label, false) {
+                            app.state::<Arc<voice_spectrum::VoiceSpectrum>>().stop();
+                        }
+                        remote::bridge::window_closed(&app, &label);
+                    });
+                }
+                _ => {}
+            }
         }
-        // A quit that is not a window close (macOS Cmd+Q). `code: None` is
-        // a user's request; the updater's restart and `exit` carry a code.
-        // The last window closing also lands here with `None`, after the
-        // guard let that close through; the window is gone by then, so it
-        // is never held (`holds_exit`).
-        tauri::RunEvent::ExitRequested {
-            code: None, api, ..
-        } if holds_exit(app.get_webview_window("main").is_some(), || {
-            app.state::<CloseGuard>().holds()
-        }) =>
-        {
+        tauri::RunEvent::ExitRequested { code: None, api, .. } if windows::manager(app).holds_quit() => {
             api.prevent_exit();
-            announce_held_close(app);
+            if let Some(window) = windows::focused_window(app) { announce_held_close(app, window.label(), true); }
         }
         _ => {}
     }
@@ -1838,15 +1852,15 @@ fn handle_run_event(app: &AppHandle, event: tauri::RunEvent) {
 }
 
 /// Ask the webview to confirm a close [`handle_run_event`] held.
-fn announce_held_close(app: &AppHandle) {
-    if let Err(e) = app.emit(CLOSE_REQUESTED_EVENT, ()) {
+fn announce_held_close(app: &AppHandle, label: &str, all: bool) {
+    if let Err(e) = app.emit_to(label, CLOSE_REQUESTED_EVENT, serde_json::json!({ "all": all })) {
         eprintln!("[omp-desktop] failed to forward the window close for confirmation: {e}");
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{config_dir, guard_holds, holds_close, holds_exit, StartSessionArgs};
+    use super::{config_dir, StartSessionArgs};
     use std::path::PathBuf;
 
     #[test]
@@ -1870,52 +1884,6 @@ mod tests {
         );
     }
 
-    /// Only the main window's close is held, and the guard is asked only
-    /// for it.
-    #[test]
-    fn only_the_main_windows_close_is_held() {
-        assert!(holds_close("main", || true));
-        assert!(!holds_close("main", || false));
-        assert!(!holds_close("other", || panic!("asked for another window")));
-    }
-
-    /// `armed` (the webview's view) holds on its own; `enabled` (the
-    /// setting) holds while the tracker has a session at work, which covers
-    /// a turn a background tab started after the webview last re-armed.
-    /// With the setting off and nothing armed, closing never waits.
-    #[test]
-    fn the_guard_holds_when_armed_or_enabled_with_tracker_work() {
-        // (armed, enabled, tracker at work) → holds
-        let table = [
-            (false, false, false, false),
-            (false, false, true, false),
-            (false, true, false, false),
-            (false, true, true, true),
-            (true, false, false, true),
-            (true, false, true, true),
-            (true, true, false, true),
-            (true, true, true, true),
-        ];
-        for (armed, enabled, at_work, holds) in table {
-            assert_eq!(
-                guard_holds(armed, enabled, || at_work),
-                holds,
-                "armed {armed}, enabled {enabled}, tracker at work {at_work}"
-            );
-        }
-    }
-
-    /// A user's quit is held only while the main window exists; with it
-    /// gone the guard is not even asked, whatever it would say.
-    #[test]
-    fn a_quit_is_held_only_while_the_main_window_exists() {
-        assert!(holds_exit(true, || true));
-        assert!(!holds_exit(true, || false));
-        assert!(!holds_exit(false, || true), "window gone: never held");
-        assert!(!holds_exit(false, || unreachable!(
-            "guard asked with the window gone"
-        )));
-    }
 
     /// The exact payload `live.js::_spawnSession` sends. Tauri hands the
     /// `args` object straight to serde, so a field-name or casing change on

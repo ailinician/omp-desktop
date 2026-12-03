@@ -343,7 +343,8 @@ function useTerminal({ bridge, activeSessionId, sessionIds, tweaks, setTweak, ap
     }
   }, [appearance.theme, appearance.accent, fontSize, scrollback, fit]);
 
-  return { state, height, toggle, setHeight, mountFor, copySelection };
+  return { state, height, toggle, setHeight, mountFor, copySelection,
+    restorePanel(id, open) { setState(state => _UT_entryOf(state, id).open === open ? state : _UT_toggle(state, id)); } };
 }
 
 Object.assign(window, { useTerminal });

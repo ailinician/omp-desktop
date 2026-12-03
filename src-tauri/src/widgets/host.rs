@@ -21,7 +21,7 @@
 //!
 //! The config is read once at startup and on `widgets_reload` only.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,7 +117,7 @@ impl PluginRunner for ProcessRunner {
 pub struct WidgetsSnapshot {
     #[serde(flatten)]
     pub config: ConfigView,
-    pub active: ActiveView,
+    pub active_views: Vec<ActiveView>,
     pub runs: Vec<RunView>,
 }
 
@@ -225,6 +225,8 @@ fn sanitize_view(args: ViewArgs) -> View {
             .filter(|id| config::id_ok(id))
             .take(MAX_HIDDEN_IDS)
             .collect(),
+        owned: HashSet::new(),
+        peers: Vec::new(),
     }
 }
 
@@ -241,7 +243,7 @@ struct Slot {
 #[derive(Default)]
 struct Snapshot {
     config: ConfigView,
-    active: ActiveView,
+    active_views: Vec<ActiveView>,
     runs: HashMap<RunKey, RunView>,
 }
 
@@ -307,7 +309,7 @@ impl<E, R> Shared<E, R> {
         // Copied out so the lock is released before IPC serialises it.
         WidgetsSnapshot {
             config: snap.config.clone(),
-            active: snap.active.clone(),
+            active_views: snap.active_views.clone(),
             runs: snap.runs.values().cloned().collect(),
         }
     }
@@ -318,12 +320,17 @@ impl<E, R> Shared<E, R> {
 enum Msg {
     Event(Event),
     SessionStarted {
+        window: String,
         session: String,
         project: Option<PathBuf>,
     },
     SessionClosed(String),
     BranchChanged(String),
-    View(ViewArgs),
+    View(String, ViewArgs),
+    Focus(String),
+    WindowClosed(String),
+    SessionMoved(String, String),
+    Manual(String, String),
     Reload(SyncSender<WidgetsSnapshot>),
     Approve {
         plugin_id: String,
@@ -391,7 +398,10 @@ impl<E: HostEmitter, R: PluginRunner> WidgetHost<E, R> {
             approvals: ApprovalStore::load(approvals_path),
             projects: HashMap::new(),
             config: ConfigView::default(),
-            active: ActiveView::default(),
+            active_views: Vec::new(),
+            window_views: BTreeMap::new(),
+            owners: HashMap::new(),
+            focused: "main".to_owned(),
         };
         let spawned = thread::Builder::new()
             .name("widgets-scheduler".to_owned())
@@ -456,23 +466,24 @@ impl<E: HostEmitter, R: PluginRunner> WidgetHost<E, R> {
     }
 
     /// What the rail shows; see [`sanitize_view`].
-    pub fn set_view(&self, view: ViewArgs) {
-        self.send(Msg::View(view));
+    pub fn set_window_view(&self, window: &str, view: ViewArgs) {
+        self.send(Msg::View(window.to_owned(), view));
     }
 
+    pub fn focus_window(&self, window: &str) { self.send(Msg::Focus(window.to_owned())); }
+    pub fn window_closed(&self, window: &str) { self.send(Msg::WindowClosed(window.to_owned())); }
+    pub fn session_moved(&self, session: &str, window: &str) { self.send(Msg::SessionMoved(session.to_owned(), window.to_owned())); }
+
     /// Manual refresh of one card. Malformed ids are dropped.
-    pub fn refresh(&self, plugin_id: &str) {
-        if config::id_ok(plugin_id) {
-            self.send(Msg::Event(Event::Manual {
-                plugin_id: plugin_id.to_owned(),
-            }));
-        }
+    pub fn refresh_window(&self, window: &str, plugin_id: &str) {
+        if config::id_ok(plugin_id) { self.send(Msg::Manual(window.to_owned(), plugin_id.to_owned())); }
     }
 
     /// A tab's omp session started (or restarted) in `project`. Its git
     /// context is computed on the scheduler thread.
-    pub fn session_started(&self, session: &str, project: Option<&Path>) {
+    pub fn session_started(&self, window: &str, session: &str, project: Option<&Path>) {
         self.send(Msg::SessionStarted {
+            window: window.to_owned(),
             session: session.to_owned(),
             project: project.map(Path::to_path_buf),
         });
@@ -527,7 +538,10 @@ struct Core<E: HostEmitter, R: PluginRunner> {
     projects: HashMap<String, Option<PathBuf>>,
     config: ConfigView,
     /// Last emitted `widgets://active`.
-    active: ActiveView,
+    active_views: Vec<ActiveView>,
+    window_views: BTreeMap<String, View>,
+    owners: HashMap<String, String>,
+    focused: String,
 }
 
 /// A run handed to a worker thread.
@@ -596,15 +610,19 @@ impl<E: HostEmitter, R: PluginRunner> Core<E, R> {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Event(event) => self.feed(event),
-            Msg::SessionStarted { session, project } => {
+            Msg::SessionStarted { window, session, project } => {
+                self.owners.insert(session.clone(), window);
                 let ctx = self.shared.runner.session_ctx(project.as_deref());
                 // The project map and the scheduler each own the id.
                 self.projects.insert(session.clone(), project);
                 self.feed(Event::SessionOpened { session, ctx });
+                self.push_views();
             }
             Msg::SessionClosed(session) => {
                 self.projects.remove(&session);
+                self.owners.remove(&session);
                 self.feed(Event::SessionClosed { session });
+                self.push_views();
             }
             Msg::BranchChanged(session) => {
                 let Some(project) = self.projects.get(&session) else {
@@ -621,9 +639,27 @@ impl<E: HostEmitter, R: PluginRunner> Core<E, R> {
                 });
                 self.feed(Event::Branch { session, branch });
             }
-            Msg::View(args) => {
-                let view = sanitize_view(args);
-                self.feed(Event::View(view));
+            Msg::View(window, args) => {
+                self.window_views.insert(window, sanitize_view(args));
+                self.push_views();
+            }
+            Msg::Focus(window) => { self.focused = window; self.push_views(); }
+            Msg::WindowClosed(window) => { self.window_views.remove(&window); self.push_views(); }
+            Msg::SessionMoved(session, window) => {
+                let previous = self.owners.insert(session.clone(), window.clone());
+                if let Some(source) = previous {
+                    let moved_view = self.window_views.get(&source).filter(|view| view.session.as_ref() == Some(&session)).cloned();
+                    if moved_view.is_some() { self.window_views.get_mut(&source).expect("view exists").session = None; }
+                    let target = self.window_views.entry(window).or_default();
+                    if let Some(view) = moved_view { *target = view; }
+                    target.session = Some(session);
+                }
+                self.push_views();
+            }
+            Msg::Manual(window, plugin_id) => {
+                let session = self.window_views.get(&window).and_then(|view| view.session.clone())
+                    .filter(|id| self.owners.get(id) == Some(&window));
+                if session.is_some() { self.feed(Event::Manual { plugin_id, session }); }
             }
             Msg::Reload(reply) => {
                 self.approvals.reload();
@@ -646,6 +682,16 @@ impl<E: HostEmitter, R: PluginRunner> Core<E, R> {
             } => self.set_fingerprint(&plugin_id, fingerprint),
             Msg::Shutdown => {}
         }
+    }
+
+    fn push_views(&mut self) {
+        for (window, view) in &mut self.window_views {
+            view.owned = self.owners.iter().filter(|(_, owner)| *owner == window).map(|(id, _)| id.clone()).collect();
+        }
+        let primary_key = if self.window_views.contains_key(&self.focused) { Some(&self.focused) } else { self.window_views.keys().next() };
+        let mut view = primary_key.and_then(|key| self.window_views.get(key)).cloned().unwrap_or_default();
+        view.peers = self.window_views.iter().filter(|(key, _)| Some(*key) != primary_key).map(|(_, view)| view.clone()).collect();
+        self.feed(Event::View(view));
     }
 
     fn feed(&mut self, event: Event) {
@@ -850,27 +896,17 @@ impl<E: HostEmitter, R: PluginRunner> Core<E, R> {
         self.push_config();
     }
 
-    /// Emit `widgets://active` if the active session or its applicable
-    /// plugins changed since the last emit.
+    /// Cache and publish applicability for every window's active conversation.
     fn sync_active(&mut self) {
-        let (session, applicable) = self.sched.active_applicable();
-        if self.active.session_id.as_deref() == session
-            && self
-                .active
-                .applicable
-                .iter()
-                .map(String::as_str)
-                .eq(applicable.iter().copied())
-        {
-            return;
-        }
-        self.active = ActiveView {
-            session_id: session.map(str::to_owned),
-            applicable: applicable.into_iter().map(str::to_owned).collect(),
-        };
-        self.shared.emitter.emit(ACTIVE_EVENT, &self.active);
-        // `widgets_state` reads its own copy.
-        lock(&self.shared.snapshot).active.clone_from(&self.active);
+        let views: Vec<_> = self.window_views.iter().map(|(window, view)| {
+            let session = view.session.as_deref().filter(|id| self.owners.get(*id) == Some(window) && self.sched.session_ctx(id).is_some());
+            let (session, applicable) = self.sched.applicable_for(session);
+            ActiveView { session_id: session.map(str::to_owned), applicable: applicable.into_iter().map(str::to_owned).collect() }
+        }).collect();
+        if views == self.active_views { return; }
+        for view in &views { self.shared.emitter.emit(ACTIVE_EVENT, view); }
+        self.active_views = views;
+        lock(&self.shared.snapshot).active_views.clone_from(&self.active_views);
     }
 }
 
@@ -1029,8 +1065,8 @@ mod tests {
         /// Start session `s1` in this directory and show it in a visible rail.
         #[cfg(unix)]
         fn open(&self, host: &TestHost) {
-            host.session_started("s1", Some(&self.0));
-            host.set_view(view(Some("s1")));
+            host.session_started("main", "s1", Some(&self.0));
+            host.set_window_view("main", view(Some("s1")));
         }
     }
 
@@ -1399,11 +1435,11 @@ mod tests {
         approve_all(&host);
         capture.wait_for(ACTIVE_EVENT, |v| v["applicable"] == json!(["probe"]));
         assert_eq!(
-            host.state().active,
-            ActiveView {
+            host.state().active_views,
+            vec![ActiveView {
                 session_id: Some("s1".to_owned()),
                 applicable: vec!["probe".to_owned()],
-            }
+            }]
         );
 
         host.session_closed("s1");
@@ -1425,12 +1461,12 @@ mod tests {
         fx.config(vec![("probe", "echo '{}'\n", json!({}))]);
         let (host, capture) = fx.host();
         approve_all(&host);
-        host.set_view(view(Some("s1")));
+        host.set_window_view("main", view(Some("s1")));
         let snap = host.reload();
         assert!(snap.runs.is_empty(), "unknown session runs nothing");
-        assert_eq!(snap.active.session_id, None);
+        assert!(snap.active_views.iter().all(|view| view.session_id.is_none()));
 
-        host.session_started("s1", Some(&fx.0));
+        host.session_started("main", "s1", Some(&fx.0));
         assert_eq!(ran_ok(&capture, "probe")["key"], "s1");
     }
 }

@@ -148,8 +148,10 @@ fn ingest<I: Iterator<Item = Result<String, String>>>(app: &AppHandle, resolved:
         }
     }
     if queued {
-        if let Err(e) = app.emit(OPEN_PROJECT_EVENT, ()) {
-            eprintln!("[omp-desktop] failed to announce folder-open request: {e}");
+        if let Some(window) = crate::windows::focused_window(app) {
+            if let Err(e) = window.emit(OPEN_PROJECT_EVENT, ()) {
+                eprintln!("[omp-desktop] failed to announce folder-open request: {e}");
+            }
         }
     }
 }

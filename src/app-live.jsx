@@ -92,6 +92,12 @@ function App() {
   // which remounts ChatView — keeps them.
   const [collapseOverrides, setCollapseOverrides] = React.useState({});
 
+  const [movingTab, setMovingTab] = React.useState(null);
+  const [windowTransfer, setWindowTransfer] = React.useState(null);
+  const [adoptingTab, setAdoptingTab] = React.useState(null);
+  const [windowError, setWindowError] = React.useState(null);
+  const composerDrafts = React.useRef({});
+  const restoredWindow = React.useRef(null);
   // Cross-component highlight: hovering a minimap cell lights up the
   // matching chat bubble; clicking scrolls to it.
   const [hoveredMsgIdx, setHoveredMsgIdx] = React.useState(null);
@@ -197,6 +203,7 @@ function App() {
     setModelState, setThinkingLevel, setServiceTier,
     setSessions, setActiveSessionId, setProfiles, setStartupProfileId, setRecentProjects,
     setNoTabProfileId, setWorkspaceNotes, setApprovalModes, setCloseConfirm, setRestartingTab, setOlderHistory, setTranscriptMax,
+    setMovingTab, setWindowTransfer, setAdoptingTab,
     setPromptHistory, setSubagents, setSubagentTranscripts, setQueue, setQueueSending, setGoal, setExtWidgets, setBtwRecords, setLiveVoice, setDictation, setCodexLogin, setDictationCompleted,
   });
   useRemote({ bridge });
@@ -442,7 +449,7 @@ function App() {
   // The browser panel (app/use-browser.jsx). `activeProject.id`, like the
   // widgets below, not `activeSessionId`, which keeps a closed tab's id.
   const browser = useBrowser({
-    bridge, activeSessionId: activeProject.id, sessionIds, open: side === "browser", setOpen: setBrowserOpen, tweaks: t, setTweak,
+    bridge, activeSessionId: activeProject.id, sessionIds, open: side === "browser" && !adoptingTab, setOpen: setBrowserOpen, tweaks: t, setTweak,
   });
 
   // One shell per tab, in a panel above the composer (app/use-terminal.jsx).
@@ -468,6 +475,18 @@ function App() {
   const filesOpenAt = files.openAt;
   const previewToFiles = React.useCallback(
     (path, range) => { setPreview(null); filesOpenAt({ path, range }); }, [filesOpenAt]);
+  React.useLayoutEffect(() => {
+    if (!windowTransfer || restoredWindow.current === windowTransfer.token) return;
+    restoredWindow.current = windowTransfer.token;
+    const { sessionId: id, extra } = windowTransfer;
+    if (extra.plan) setPlans(map => ({ ...map, [id]: extra.plan }));
+    if (extra.side != null) setSides(map => ({ ...map, [id]: extra.side }));
+    if (extra.collapse) setCollapseOverrides(map => ({ ...map, [id]: extra.collapse }));
+    if (extra.btwOpen) setBtwOpen(true);
+    browser.restoreChips(extra.browserChips ?? [], id);
+    files.restoreMarks(extra.fileMarks ?? [], id);
+    terminal.restorePanel(id, extra.terminalOpen === true);
+  }, [windowTransfer]);
   // Clicks on links in the agent's markdown: a project file opens the
   // preview (Ctrl/⌘-click: the git browser, Alt-click: the files panel);
   // anything else goes on to the browser panel's localhost handler.
@@ -515,7 +534,7 @@ function App() {
     setSide("rail");
   };
   const widgets = useWidgets({
-    bridge, activeSessionId: activeProject.id, activeProjectPath: activeProject.path ?? null, railVisible, tweaks: t, setTweak,
+    bridge, activeSessionId: adoptingTab ? null : activeProject.id, activeProjectPath: activeProject.path ?? null, railVisible: railVisible && !adoptingTab, tweaks: t, setTweak,
   });
   // Pushed by omp, not run by the desktop: nothing to schedule, only a
   // Settings → Rail toggle per card (`widget:ext-status`, `widget:ext:<key>`).
@@ -793,7 +812,29 @@ function App() {
 
   // `args`: text typed after a desktop command in the composer (composer.jsx
   // `execCmd`); empty from the ⌘K bridge.
+  const handleNewWindow = async () => {
+    const result = await bridge.newWindow();
+    setWindowError(result.ok ? null : result.error);
+  };
+  const handleMoveWindow = async id => {
+    if (!id) return;
+    const draft = composerDrafts.current[id] ?? window.OMP_SESSION_UI.DRAFT_IDLE;
+    if (draft.pendingImages > 0 || (browser.pending && id === activeProject.id)) {
+      setWindowError(OMP_TR("Finish preparing attachments or annotations before moving."));
+      return;
+    }
+    setWindowError(null);
+    const result = await bridge.moveSessionToNewWindow(id, {
+      draft, plan: plans[id], side: id === activeProject.id ? side : sides[id], collapse: collapseOverrides[id],
+      btwOpen: id === activeProject.id && btwOpen,
+      browserChips: browser.chipsIn(id), fileMarks: files.marksIn(id), terminalOpen: _TERM_entryOf(terminal.state, id).open,
+    });
+    if (!result.ok) setWindowError(result.error);
+  };
   const handleCommand = (c, args = "") => {
+    if (c.name === "new-window") return handleNewWindow();
+    if (c.name === "move-window") return handleMoveWindow(activeProject.id);
+    if (c.name === "quit") return bridge.quitAllWindows();
     if      (c.name === "plan")      { if (!goalUi.planBlocked) updatePlan(enterPlan); }
     // `/goal <objective>`: goal mode with the objective back in the
     // composer, budget still to pick; Enter starts it. Blocked (plan mode,
@@ -975,6 +1016,9 @@ function App() {
     "desktop.settings.open":   () => openSettings(),
     "desktop.sidebar.toggle":  toggleSidebar,
     "desktop.tab.new":         handleNewProject,
+    "desktop.window.new":       handleNewWindow,
+    "desktop.window.move":      () => handleMoveWindow(activeProject.id),
+    "desktop.window.quit":      () => bridge.quitAllWindows(),
     // The settings tab, when it is the one shown, closes itself; it is the
     // last stop of next/prev (OMP_SETTINGS_TAB.cycle).
     "desktop.tab.close":       () => {
@@ -999,6 +1043,7 @@ function App() {
     "desktop.browser.toggle":  () => toggleSide("browser"),
     "desktop.files.toggle":    () => toggleSide("files"),
   };
+  if (movingTab || adoptingTab) handlersRef.current = {};
 
   // Profile switch applies to the active tab only: its omp process is
   // respawned under the new profile (a live process can't be moved to a
@@ -1089,11 +1134,14 @@ function App() {
   return (
     <_AL_MdLinkCtx.Provider value={handleChatLinkClick}>
       <div className="app-backdrop" />
-      <div className="app">
+      <div className="app" inert={!!movingTab || !!adoptingTab}>
         {/* `is-running`: the active tab streams; the always-visible loops
             (status/model dots, activity radar) run only then (styles.css). */}
         <div className={`window scanlines ${showSplit ? "is-split" : ""}${streaming ? " is-running" : ""}`}>
           <WindowChrome project={activeProject} />
+          {windowError && <div role="alert" style={{ padding: "8px 14px", color: "var(--red)", display: "flex", gap: 12 }}>
+            <span style={{ flex: 1 }}>{windowError}</span><button className="btn ghost" onClick={() => setWindowError(null)}>{OMP_TR("close")}</button>
+          </div>}
           <Toolbar
             nav={{
               sidebarOpen: showSidebar, onToggleSidebar: toggleSidebar,
@@ -1135,6 +1183,8 @@ function App() {
             onRename={handleRenameTab}
             onNewInProject={handleNewInProject}
             onReorder={handleReorder}
+            onNewWindow={handleNewWindow}
+            onMoveWindow={handleMoveWindow}
             railOpen={side === "rail" && showRail}
             onToggleRail={() => {
               if (side !== "rail") { setSide("rail"); if (!showRail) setTweak("layout", "rail"); }
@@ -1196,10 +1246,13 @@ function App() {
                     transcriptMax={transcriptMax}
                     onLoadOlderHistory={handleLoadOlderHistory}
                   />
-                  <TerminalPanels sessions={sessions} activeId={planKey} terminal={terminal} />
+                  {!adoptingTab && <TerminalPanels sessions={sessions} activeId={planKey} terminal={terminal} />}
                   <Composer
                     sessionId={planKey}
                     sessionIds={sessionIds}
+                    draftStateRef={composerDrafts}
+                    windowTransfer={windowTransfer}
+                    onTransferApplied={token => bridge.completeWindowTransfer(token)}
                     liveVoice={liveVoice}
                     liveError={liveErrors[planKey]}
                     onLiveAction={handleLiveAction}
@@ -1259,6 +1312,8 @@ function App() {
                     pasteCollapseLines={t.pasteCollapseLines}
                   />
                   <BtwPopover
+                    key={planKey}
+                    sessionId={planKey}
                     open={btwOpen}
                     records={btwRecords}
                     initialQuestion={btwInit.q}
@@ -1380,6 +1435,9 @@ function App() {
             branchLocked={window.OMP_TURN_STATUS.busyInRepo(sessions, activeProject.repoRoot)} />
         </div>
       </div>
+      {(movingTab || adoptingTab) && <div role="status" style={{ position: "fixed", inset: 0, zIndex: 9000, display: "grid", placeItems: "center", background: "color-mix(in srgb, var(--bg) 75%, transparent)" }}>
+        <div className="chip">{OMP_TR("Moving conversation…")}</div>
+      </div>}
 
       <CommandBridge
         open={bridgeOpen}

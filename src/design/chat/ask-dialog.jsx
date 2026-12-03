@@ -15,6 +15,7 @@ const _AD = window.OMP_ASK_DIALOG;
 // settles, so the oldest entries go past a small cap.
 const _AD_drafts = new Map();
 const _AD_DRAFTS_MAX = 32;
+window.OMP_WINDOW_SESSIONS.registerDraftStore("ask-dialog", _AD_drafts);
 
 function _AD_saveDraft(id, draft) {
   _AD_drafts.delete(id);
@@ -113,11 +114,12 @@ function AskSummary({ questions, answers }) {
 function AskDialog({ msg, onSubmit, onCancel }) {
   const questions = msg.questions;
   const done = msg.answered || msg.cancelled;
-  const [draft, setDraft] = React.useState(() => _AD_drafts.get(msg.id) ?? _AD.emptyDraft(questions));
-  React.useEffect(() => { if (done) _AD_drafts.delete(msg.id); }, [done, msg.id]);
+  const draftId = window.OMP_WINDOW_SESSIONS.draftKey(msg.sessionId ?? window.OMP_BRIDGE?.activeSessionId, msg.id);
+  const [draft, setDraft] = React.useState(() => _AD_drafts.get(draftId) ?? _AD.emptyDraft(questions));
+  React.useEffect(() => { if (done) _AD_drafts.delete(draftId); }, [done, draftId]);
   if (done) return <AskSummary questions={questions} answers={msg.answers} />;
 
-  const update = (next) => { _AD_saveDraft(msg.id, next); setDraft(next); };
+  const update = (next) => { _AD_saveDraft(draftId, next); setDraft(next); };
   const onClick = _AD.answersOnClick(questions);
   // A click sends a lone pick-one question at once, so its draft only ever
   // holds typed text: nothing missing means something was typed.

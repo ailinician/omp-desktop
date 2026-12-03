@@ -25,12 +25,22 @@ function _save(values) {
 
 function useTweaks(defaults) {
   const [values, setValues] = React.useState(() => _load(defaults));
+  React.useEffect(() => {
+    const changed = event => {
+      if (event.key !== STORAGE_KEY) return;
+      const next = _load(defaults);
+      setValues(next);
+      window.dispatchEvent(new CustomEvent("tweakchange", { detail: next }));
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [defaults]);
 
   const setTweak = React.useCallback((keyOrEdits, val) => {
     const edits = typeof keyOrEdits === "object" && keyOrEdits !== null
       ? keyOrEdits : { [keyOrEdits]: val };
     setValues(prev => {
-      const next = { ...prev, ...edits };
+      const next = { ..._load(defaults), ...edits };
       _save(next);
       return next;
     });

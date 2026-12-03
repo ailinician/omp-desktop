@@ -45,6 +45,15 @@ pub struct View {
     pub rail_visible: bool,
     pub window_visible: bool,
     pub hidden: HashSet<String>,
+    pub owned: HashSet<String>,
+    pub peers: Vec<View>,
+}
+
+impl View {
+    fn for_session(&self, session: &str) -> Option<&Self> {
+        std::iter::once(self).chain(self.peers.iter()).find(|view| view.owned.contains(session))
+            .or_else(|| (self.owned.is_empty() && self.peers.is_empty()).then_some(self))
+    }
 }
 
 /// Result of one run: the plugin's JSON stdout, or an error.
@@ -81,6 +90,7 @@ pub enum Event {
     },
     Manual {
         plugin_id: String,
+        session: Option<String>,
     },
     Finished {
         key: RunKey,
@@ -252,13 +262,9 @@ impl<'a> Gate<'a> {
     /// enabled ∧ approved ∧ shown ∧ rail visible ∧ session known ∧ match.
     fn runnable(&self, p: &PluginEntry, session: &str) -> bool {
         p.enabled
-            && self.view.rail_visible
             && self.cfg.approved.contains(&p.id)
-            && !self.view.hidden.contains(&p.id)
-            && self
-                .sessions
-                .get(session)
-                .is_some_and(|s| p.matches(&s.ctx.project, &s.ctx.remote))
+            && self.view.for_session(session).is_some_and(|view| view.rail_visible && !view.hidden.contains(&p.id))
+            && self.sessions.get(session).is_some_and(|s| p.matches(&s.ctx.project, &s.ctx.remote))
     }
 
     fn mask(&self, session: &str) -> u64 {
@@ -282,18 +288,15 @@ impl<'a> Gate<'a> {
             return None;
         }
         let session = if global {
-            active?
+            active.into_iter().chain(self.view.peers.iter().filter_map(|view| view.session.as_deref()))
+                .find(|session| self.runnable(p, session) && (trigger != Trigger::Interval
+                    || self.view.for_session(session).is_some_and(|view| view.window_visible && view.session.as_deref() == Some(session))))?
         } else {
             self.sessions.get_key_value(&key.scope_key)?.0.as_str()
         };
-        if !self.runnable(p, session) {
-            return None;
-        }
-        if trigger == Trigger::Interval
-            && !(self.view.window_visible && (global || active == Some(session)))
-        {
-            return None;
-        }
+        if !self.runnable(p, session) { return None; }
+        if trigger == Trigger::Interval && !self.view.for_session(session)
+            .is_some_and(|view| view.window_visible && view.session.as_deref() == Some(session)) { return None; }
         Some(session)
     }
 }
@@ -363,6 +366,7 @@ pub struct Scheduler {
     view: View,
     /// The effective active session: `view.session` once it is known.
     active: Option<String>,
+    global_active: Option<String>,
     sessions: HashMap<String, Session>,
     table: Table,
     /// Next interval deadline per plugin index (aligned with `cfg.plugins`).
@@ -371,6 +375,9 @@ pub struct Scheduler {
     active_mask: u64,
     /// `window_visible && rail_visible` as of the last refresh.
     live: bool,
+    peer_masks: HashMap<String, u64>,
+    peer_timers: HashMap<(String, usize), u64>,
+    peer_live: HashSet<String>,
 }
 
 impl Scheduler {
@@ -416,7 +423,7 @@ impl Scheduler {
                     self.fire(&session, Trigger::Branch, &mut actions);
                 }
             }
-            Event::Manual { plugin_id } => self.manual(&plugin_id, &mut actions),
+            Event::Manual { plugin_id, session } => self.manual(&plugin_id, session.as_deref(), &mut actions),
             Event::Finished { key, seq, outcome } => {
                 self.finished(key, seq, outcome, now_ms, &mut actions);
             }
@@ -427,7 +434,7 @@ impl Scheduler {
 
     /// Earliest interval deadline; the host sends [`Event::Tick`] once its clock reaches it.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.timers.iter().flatten().copied().min()
+        self.timers.iter().flatten().copied().chain(self.peer_timers.values().copied()).min()
     }
 
     pub fn run(&self, key: &RunKey) -> Option<&RunState> {
@@ -441,8 +448,7 @@ impl Scheduler {
     /// The active session and, in config order, the plugins that apply to it
     /// (enabled ∧ approved ∧ match), regardless of rail/window visibility and
     /// hidden cards. Empty without an active session.
-    pub fn active_applicable(&self) -> (Option<&str>, Vec<&str>) {
-        let active = self.active.as_deref();
+    pub fn applicable_for<'a>(&'a self, active: Option<&'a str>) -> (Option<&'a str>, Vec<&'a str>) {
         let Some(ctx) = active.and_then(|s| self.sessions.get(s)).map(|s| &s.ctx) else {
             return (active, Vec::new());
         };
@@ -467,45 +473,97 @@ impl Scheduler {
                 *d = (*d).min(now.saturating_add(iv));
             }
         }
+        for ((_, index), due) in &mut self.peer_timers {
+            if let Some(iv) = self.cfg.plugins.get(*index).and_then(|p| p.interval_ms) { *due = (*due).min(now.saturating_add(iv)); }
+        }
     }
 
     /// Re-derives the active session and its runnable set; activates plugins
     /// that became runnable and catches up when the view became live.
     fn refresh(&mut self, now: u64, actions: &mut Vec<Action>) {
-        let active = self
-            .view
-            .session
-            .as_ref()
-            .filter(|s| self.sessions.contains_key(s.as_str()));
+        let active = self.view.session.as_ref().filter(|s| self.sessions.contains_key(s.as_str())
+            && (self.view.owned.contains(s.as_str()) || (self.view.owned.is_empty() && self.view.peers.is_empty())));
         let switched = active != self.active.as_ref();
+        let next_active = active.cloned();
+        let previous_peer_mask = next_active.as_ref().and_then(|id| self.peer_masks.remove(id));
+        let previous_peer_live = next_active.as_ref().is_some_and(|id| self.peer_live.remove(id));
         if switched {
-            // Once per tab switch.
-            self.active = active.cloned();
+            if let Some(previous) = &self.active {
+                if self.view.peers.iter().any(|view| view.session.as_ref() == Some(previous)) {
+                    self.peer_masks.insert(previous.clone(), self.active_mask);
+                    if self.live { self.peer_live.insert(previous.clone()); }
+                    for (i, p) in self.cfg.plugins.iter().enumerate() {
+                        if p.scope == Scope::Tab { if let Some(due) = self.timers[i] { self.peer_timers.insert((previous.clone(), i), due); } }
+                    }
+                }
+            }
+            self.active = next_active;
         }
         let gate = Gate::new(&self.cfg, &self.view, &self.sessions);
         let mask = self.active.as_deref().map_or(0, |s| gate.mask(s));
         let newly = if switched {
-            let has_active = self.active.is_some();
-            for (due, p) in self.timers.iter_mut().zip(&self.cfg.plugins) {
+            for (i, p) in self.cfg.plugins.iter().enumerate() {
                 if p.scope == Scope::Tab {
-                    *due = p
-                        .interval_ms
-                        .filter(|_| timer_wanted(p, self.cfg.approved.contains(&p.id), has_active))
-                        .map(|iv| now.saturating_add(iv));
+                    let kept = self.active.as_ref().and_then(|id| self.peer_timers.remove(&(id.clone(), i)));
+                    self.timers[i] = p.interval_ms.filter(|_| timer_wanted(p, self.cfg.approved.contains(&p.id), self.active.is_some()))
+                        .map(|iv| kept.unwrap_or_else(|| now.saturating_add(iv)));
                 }
             }
-            mask
-        } else {
-            mask & !self.active_mask
-        };
+            let mut newly = mask & !previous_peer_mask.unwrap_or(0);
+            if self.global_active != self.active {
+                for (i, p) in self.cfg.plugins.iter().enumerate() { if p.scope == Scope::Global { newly |= mask & bit(i); } }
+            }
+            newly
+        } else { mask & !self.active_mask };
         self.active_mask = mask;
+        if self.active.is_some() { self.global_active.clone_from(&self.active); }
         self.activate(newly, now, actions);
         let live = self.view.window_visible && self.view.rail_visible;
-        if live && !self.live {
-            self.flush_dirty(actions);
-            self.catch_up(now, actions);
-        }
+        let was_live = if previous_peer_mask.is_some() { previous_peer_live } else { self.live };
+        if live && !was_live { self.flush_dirty(actions); self.catch_up(now, actions); }
         self.live = live;
+        self.refresh_peers(now, actions);
+    }
+
+    fn refresh_peers(&mut self, now: u64, actions: &mut Vec<Action>) {
+        let peers: Vec<_> = self.view.peers.iter().filter_map(|view| {
+            let session = view.session.as_ref().filter(|id| self.sessions.contains_key(id.as_str()) && view.owned.contains(id.as_str()))?;
+            Some((session.clone(), view.window_visible && view.rail_visible))
+        }).collect();
+        self.peer_masks.retain(|id, _| peers.iter().any(|(session, _)| session == id));
+        self.peer_live.retain(|id| peers.iter().any(|(session, live)| session == id && *live));
+        self.peer_timers.retain(|(id, _), _| peers.iter().any(|(session, _)| session == id));
+        for (session, live) in peers {
+            let mask = Gate::new(&self.cfg, &self.view, &self.sessions).mask(&session);
+            let previous = self.peer_masks.insert(session.clone(), mask).unwrap_or(0);
+            for i in bits(mask & !previous) {
+                let Some(p) = self.cfg.plugins.get(i) else { continue; };
+                if p.scope != Scope::Tab { continue; }
+                if let Some(iv) = p.interval_ms { self.peer_timers.insert((session.clone(), i), now.saturating_add(iv)); }
+                let dirty = self.sessions.get_mut(&session).and_then(|s| s.dirty.remove(&p.id));
+                if let Some(trigger) = if p.wants(Trigger::Activate) { Some(Trigger::Activate) } else { dirty } {
+                    self.table.start(key_for(p, &session), trigger, &session, actions);
+                }
+            }
+            let was_live = self.peer_live.contains(&session);
+            if live && !was_live {
+                for i in bits(mask) {
+                    let Some(p) = self.cfg.plugins.get(i) else { continue; };
+                    if p.scope != Scope::Tab { continue; }
+                    if let Some(trigger) = self.sessions.get_mut(&session).and_then(|s| s.dirty.remove(&p.id)) {
+                        self.table.start(key_for(p, &session), trigger, &session, actions);
+                    }
+                    if let Some(iv) = p.interval_ms {
+                        let key = key_for(p, &session);
+                        if due_now(self.table.runs.get(&key), iv, now) {
+                            self.peer_timers.insert((session.clone(), i), now.saturating_add(iv));
+                            self.table.start(key, Trigger::Interval, &session, actions);
+                        }
+                    }
+                }
+            }
+            if live { self.peer_live.insert(session); } else { self.peer_live.remove(&session); }
+        }
     }
 
     /// Runs the plugins in `newly` for the active session: tab plugins with
@@ -597,12 +655,13 @@ impl Scheduler {
     /// `turn_end`/`branch` of `session`: runs now when it is the live active
     /// session, otherwise remembered for its next activation.
     fn fire(&mut self, session: &str, trigger: Trigger, actions: &mut Vec<Action>) {
-        if self.live && self.active.as_deref() == Some(session) {
-            for i in bits(self.active_mask) {
+        if (self.live && self.active.as_deref() == Some(session)) || self.peer_live.contains(session) {
+            let mask = if self.active.as_deref() == Some(session) { self.active_mask } else { self.peer_masks.get(session).copied().unwrap_or(0) };
+            for i in bits(mask) {
                 let Some(p) = self.cfg.plugins.get(i) else {
                     continue;
                 };
-                if p.wants(trigger) {
+                if p.wants(trigger) && (p.scope == Scope::Tab || self.active.as_deref().or(self.global_active.as_deref()) == Some(session)) {
                     self.table
                         .start(key_for(p, session), trigger, session, actions);
                 }
@@ -621,14 +680,10 @@ impl Scheduler {
         }
     }
 
-    fn manual(&mut self, plugin_id: &str, actions: &mut Vec<Action>) {
-        let Some(session) = self.active.as_deref() else {
-            return;
-        };
-        let Some((i, p)) = self.cfg.get(plugin_id) else {
-            return;
-        };
-        if self.active_mask & bit(i) != 0 {
+    fn manual(&mut self, plugin_id: &str, requested: Option<&str>, actions: &mut Vec<Action>) {
+        let Some(session) = requested.or(self.active.as_deref()) else { return; };
+        let Some((i, p)) = self.cfg.get(plugin_id) else { return; };
+        if Gate::new(&self.cfg, &self.view, &self.sessions).mask(session) & bit(i) != 0 {
             self.table
                 .start(key_for(p, session), Trigger::Manual, session, actions);
         }
@@ -648,11 +703,20 @@ impl Scheduler {
                 continue;
             }
             *due = Some(now.saturating_add(iv));
-            if let Some(session) = session {
-                if self.active_mask & bit(i) != 0 {
-                    self.table
-                        .start(key_for(p, session), Trigger::Interval, session, actions);
-                }
+            let target = if p.scope == Scope::Global {
+                Gate::new(&self.cfg, &self.view, &self.sessions).allowed(&key_for(p, ""), Trigger::Interval, self.active.as_deref().or(self.global_active.as_deref()))
+            } else { session.filter(|_| self.active_mask & bit(i) != 0) };
+            if let Some(session) = target {
+                self.table.start(key_for(p, session), Trigger::Interval, session, actions);
+            }
+        }
+        for ((session, index), due) in &mut self.peer_timers {
+            let Some(p) = self.cfg.plugins.get(*index).filter(|p| p.scope == Scope::Tab) else { continue; };
+            let Some(iv) = p.interval_ms else { continue; };
+            if *due > now { continue; }
+            *due = now.saturating_add(iv);
+            if self.peer_live.contains(session) && self.peer_masks.get(session).is_some_and(|mask| mask & bit(*index) != 0) {
+                self.table.start(key_for(p, session), Trigger::Interval, session, actions);
             }
         }
     }
@@ -685,7 +749,7 @@ impl Scheduler {
             return;
         };
         let gate = Gate::new(&self.cfg, &self.view, &self.sessions);
-        if let Some(session) = gate.allowed(&key, trigger, self.active.as_deref()) {
+        if let Some(session) = gate.allowed(&key, trigger, self.active.as_deref().or(self.global_active.as_deref())) {
             self.table.start(key, trigger, session, actions);
         }
     }
@@ -694,7 +758,7 @@ impl Scheduler {
     /// longer start (tab closed, hidden, unapproved, …) goes back to idle.
     fn promote(&mut self, actions: &mut Vec<Action>) {
         let gate = Gate::new(&self.cfg, &self.view, &self.sessions);
-        let active = self.active.as_deref();
+        let active = self.active.as_deref().or(self.global_active.as_deref());
         while self.table.running < MAX_CONCURRENT_RUNS {
             let Some(key) = self.table.waiting.pop_front() else {
                 break;
@@ -755,6 +819,7 @@ impl Scheduler {
             return;
         }
         self.purge(|k| k.scope_key == session, actions);
+        if self.global_active.as_deref() == Some(session) { self.global_active = None; }
         self.refresh(now, actions);
         self.promote(actions);
     }
@@ -814,6 +879,30 @@ impl Scheduler {
                 }
             }
         }
+        let mut peer_masks = HashMap::new();
+        let mut peer_timers = HashMap::new();
+        for (session, old_mask) in &self.peer_masks {
+            let mut mask = 0;
+            for oi in bits(*old_mask) {
+                if let Some(op) = self.cfg.plugins.get(oi) {
+                    if let Some(&i) = index.get(&op.id) { if plugins[i].scope == op.scope { mask |= bit(i); } }
+                }
+            }
+            peer_masks.insert(session.clone(), mask);
+        }
+        for ((session, oi), due) in &self.peer_timers {
+            let Some(op) = self.cfg.plugins.get(*oi) else { continue; };
+            let Some(&i) = index.get(&op.id) else { continue; };
+            let p = &plugins[i];
+            if p.scope != Scope::Tab || !timer_wanted(p, approved.contains(&p.id), true) { continue; }
+            if let Some(iv) = p.interval_ms {
+                let same = op.interval_ms == p.interval_ms && op.match_path == p.match_path && op.match_remote == p.match_remote
+                    && op.enabled == p.enabled && self.cfg.approved.contains(&p.id) == approved.contains(&p.id);
+                peer_timers.insert((session.clone(), i), if same { *due } else { now.saturating_add(iv) });
+            }
+        }
+        self.peer_masks = peer_masks;
+        self.peer_timers = peer_timers;
         for s in self.sessions.values_mut() {
             s.dirty.retain(|id, _| index.contains_key(id));
         }
@@ -955,6 +1044,8 @@ mod tests {
                     rail_visible: true,
                     window_visible: true,
                     hidden: HashSet::new(),
+                    owned: HashSet::new(),
+                    peers: Vec::new(),
                 },
             };
             h.config(plugins);
@@ -1045,6 +1136,7 @@ mod tests {
         fn manual(&mut self, id: &str) -> Vec<Action> {
             self.ev(Event::Manual {
                 plugin_id: id.into(),
+                session: None,
             })
         }
 
@@ -1995,17 +2087,17 @@ mod tests {
             plugins: shared(plugins),
             approved,
         });
-        assert_eq!(h.s.active_applicable(), (None, vec![]));
+        assert_eq!(h.s.applicable_for(h.s.active.as_deref()), (None, vec![]));
         h.open("s1", "/work/x");
         h.open("s2", "/home/y");
         h.activate(Some("s1"));
         assert_eq!(
-            h.s.active_applicable(),
+            h.s.applicable_for(h.s.active.as_deref()),
             (Some("s1"), vec!["w", "any", "gw"])
         );
         h.activate(Some("s2"));
         assert_eq!(
-            h.s.active_applicable(),
+            h.s.applicable_for(h.s.active.as_deref()),
             (Some("s2"), vec!["any"]),
             "global in a non-matching tab excluded"
         );
@@ -2014,7 +2106,7 @@ mod tests {
         h.view.window_visible = false;
         h.push_view();
         assert_eq!(
-            h.s.active_applicable(),
+            h.s.applicable_for(h.s.active.as_deref()),
             (Some("s2"), vec!["any"]),
             "visibility and hidden cards do not matter"
         );
@@ -2026,5 +2118,41 @@ mod tests {
         assert_eq!(bits(0b1010_0001).collect::<Vec<_>>(), vec![0, 5, 7]);
         assert_eq!(bits(1 << 63).collect::<Vec<_>>(), vec![63]);
         assert_eq!(bit(64), 0);
+    }
+    #[test]
+    fn two_visible_windows_keep_independent_tab_intervals_and_one_global_run() {
+        let mut h = H::new(vec![plugin("timer", Scope::Tab, &[], Some(10_000)), global("global")]);
+        h.open("s1", "/one");
+        h.open("s2", "/two");
+        h.view.session = Some("s1".to_owned());
+        h.view.owned.insert("s1".to_owned());
+        h.view.peers = vec![View { session: Some("s2".to_owned()), rail_visible: true, window_visible: true,
+            owned: ["s2".to_owned()].into(), ..View::default() }];
+        let actions = h.push_view();
+        let runs = starts(&actions);
+        assert!(runs.iter().any(|run| run.0 == "s1" && run.1 == "timer"));
+        assert!(runs.iter().any(|run| run.0 == "s2" && run.1 == "timer"));
+        assert_eq!(runs.iter().filter(|run| run.0 == GLOBAL_KEY).count(), 1);
+        h.finish(&key("s1", "timer"), ok());
+        h.finish(&key("s2", "timer"), ok());
+        h.finish(&key(GLOBAL_KEY, "global"), ok());
+        h.now += 5_000;
+        let mut next = h.view.peers.remove(0);
+        let mut previous = h.view.clone(); previous.peers.clear();
+        next.peers.push(previous); h.view = next;
+        let changed = h.push_view();
+        assert!(!starts(&changed).iter().any(|run| run.1 == "timer"), "focus alone does not restart a tab widget");
+        h.now += 5_000;
+        let tick = h.ev(Event::Tick);
+        assert!(starts(&tick).iter().any(|run| run.0 == "s1" && run.1 == "timer"));
+        assert!(starts(&tick).iter().any(|run| run.0 == "s2" && run.1 == "timer"));
+        h.finish(&key("s1", "timer"), ok()); h.finish(&key("s2", "timer"), ok());
+        h.view.window_visible = false; h.push_view();
+        h.now += 10_000;
+        let tick = h.ev(Event::Tick);
+        assert!(starts(&tick).iter().any(|run| run.0 == "s1"));
+        assert!(!starts(&tick).iter().any(|run| run.0 == "s2"));
+        let closed = h.ev(Event::SessionClosed { session: "s2".to_owned() });
+        assert!(!kills(&closed).iter().any(|run| run.0 == "s1"));
     }
 }

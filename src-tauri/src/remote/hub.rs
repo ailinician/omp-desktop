@@ -5,6 +5,7 @@
 //! channel is full is dropped.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -35,11 +36,41 @@ pub struct TabMeta {
     pub project: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct PublishPayload {
     pub tabs: Vec<TabMeta>,
     pub view: Option<Value>,
     pub theme: Option<Value>,
+}
+
+#[derive(Default)]
+struct WindowPublications {
+    views: BTreeMap<String, PublishPayload>,
+    ready: HashSet<String>,
+    selected: Option<String>,
+}
+
+fn window_payload(windows: &WindowPublications, owner: &impl Fn(&str) -> Option<String>, preferred: Option<&str>) -> PublishPayload {
+    let mut tabs = BTreeMap::new();
+    for (window, payload) in &windows.views {
+        if !windows.ready.contains(window) { continue; }
+        for tab in &payload.tabs {
+            if let Some(actual) = owner(&tab.id) {
+                if actual == *window || !tabs.contains_key(&tab.id) { tabs.insert(tab.id.clone(), tab.clone()); }
+            }
+        }
+    }
+    let valid = |payload: &&PublishPayload| payload.view.as_ref().and_then(|view| view.get("tabId")).and_then(Value::as_str).is_some_and(|id| tabs.contains_key(id));
+    let wanted = windows.selected.as_deref().filter(|id| tabs.contains_key(*id));
+    let selected = wanted.and_then(|id| {
+        owner(id).and_then(|window| windows.views.get(&window)).filter(|payload| payload.view.as_ref().and_then(|view| view.get("tabId")).and_then(Value::as_str) == Some(id))
+            .or_else(|| windows.views.iter().filter(|(window, _)| windows.ready.contains(*window)).map(|(_, payload)| payload)
+                .find(|payload| payload.view.as_ref().and_then(|view| view.get("tabId")).and_then(Value::as_str) == Some(id)))
+    });
+    let picked = selected.or_else(|| preferred.and_then(|window| windows.views.get(window)).filter(|payload| valid(payload)))
+        .or_else(|| windows.views.iter().filter(|(window, _)| windows.ready.contains(*window)).map(|(_, payload)| payload).find(valid));
+    PublishPayload { tabs: tabs.into_values().collect(), view: picked.and_then(|payload| payload.view.clone()),
+        theme: picked.and_then(|payload| payload.theme.clone()).or_else(|| preferred.and_then(|window| windows.views.get(window)).and_then(|payload| payload.theme.clone())) }
 }
 
 /// What a connection thread is asked to write.
@@ -52,6 +83,7 @@ pub struct Hub {
     devices: Arc<DeviceStore>,
     emit: Arc<dyn RemoteEmit>,
     state: Mutex<State>,
+    windows: Mutex<WindowPublications>,
 }
 
 pub(super) fn push_key_message(key: Option<&str>) -> String {
@@ -64,6 +96,7 @@ impl Hub {
             devices,
             emit,
             state: Mutex::new(State::default()),
+            windows: Mutex::new(WindowPublications::default()),
         }
     }
 
@@ -117,6 +150,40 @@ impl Hub {
                 state.broadcast(&text);
             }
         });
+    }
+
+    pub fn publish_window(&self, window: &str, payload: PublishPayload, owner: impl Fn(&str) -> Option<String>, preferred: Option<&str>) {
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        windows.views.insert(window.to_owned(), payload);
+        self.publish(window_payload(&windows, &owner, preferred));
+    }
+
+    pub fn window_ready(&self, window: &str, ready: bool) {
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        if ready { windows.ready.insert(window.to_owned()); } else { windows.ready.remove(window); }
+        self.set_ready(!windows.ready.is_empty());
+    }
+
+    pub fn is_window_ready(&self, window: &str) -> bool {
+        self.windows.lock().unwrap_or_else(PoisonError::into_inner).ready.contains(window)
+    }
+
+    pub fn forget_window(&self, window: &str) {
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        windows.ready.remove(window);
+        windows.views.remove(window);
+        self.set_ready(!windows.ready.is_empty());
+    }
+
+    pub fn select_tab(&self, id: &str, owner: impl Fn(&str) -> Option<String>, preferred: Option<&str>) {
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        windows.selected = Some(id.to_owned());
+        self.publish(window_payload(&windows, &owner, preferred));
+    }
+
+    pub fn republish_windows(&self, owner: impl Fn(&str) -> Option<String>, preferred: Option<&str>) {
+        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        self.publish(window_payload(&windows, &owner, preferred));
     }
 
     /// The title of a published tab.
@@ -178,5 +245,32 @@ impl Hub {
     pub(super) fn while_locked<R>(&self, then: impl FnOnce() -> R) -> R {
         let _held = self.lock();
         then()
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    #[test]
+    fn merged_windows_keep_both_tab_lists_and_follow_the_phone_selection() {
+        let mut windows = WindowPublications::default();
+        for (window, id) in [("main", "a"), ("other", "b")] {
+            windows.ready.insert(window.to_owned());
+            windows.views.insert(window.to_owned(), PublishPayload {
+                tabs: vec![TabMeta { id: id.to_owned(), title: id.to_owned(), project: "/work".to_owned() }],
+                view: Some(json!({"tabId": id})), theme: None,
+            });
+        }
+        let owner = |id: &str| Some(if id == "a" { "main" } else { "other" }.to_owned());
+        let payload = window_payload(&windows, &owner, Some("main"));
+        assert_eq!(payload.tabs.len(), 2);
+        assert_eq!(payload.view.unwrap()["tabId"], "a");
+        windows.selected = Some("b".to_owned());
+        assert_eq!(window_payload(&windows, &owner, Some("main")).view.unwrap()["tabId"], "b");
+        windows.views.remove("main"); windows.ready.remove("main");
+        let payload = window_payload(&windows, &|id| (id == "b").then(|| "other".to_owned()), Some("other"));
+        assert_eq!(payload.tabs.len(), 1);
+        assert_eq!(payload.tabs[0].id, "b");
+        assert_eq!(payload.view.unwrap()["tabId"], "b");
     }
 }

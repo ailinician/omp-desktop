@@ -47,7 +47,7 @@ function useWidgets({ bridge, activeSessionId, activeProjectPath, railVisible, t
   const applySnapshot = React.useCallback((snap, skip) => {
     if (!snap) return;
     setConfig({ plugins: snap.plugins ?? [], errors: snap.errors ?? [], fatal: snap.fatal ?? null, configPath: snap.configPath ?? null });
-    applyActive(snap.active);
+    for (const active of snap.activeViews ?? []) applyActive(active);
     let changed = false;
     for (const run of snap.runs ?? []) {
       if (skip?.has(_UW.runKey(run.key, run.pluginId))) continue;

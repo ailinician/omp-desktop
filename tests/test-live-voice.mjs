@@ -286,6 +286,7 @@ function bridgeHarness({ realTurnStatus = false, htmlForm = null } = {}) {
   // Use the real context builder; the fake transport only supplies omp data.
   new Function("window", readFileSync(join(root, "src/app/live-context.js"), "utf8"))(w);
   new Function("window", readFileSync(join(root, "src/app/approval-mode.js"), "utf8"))(w);
+  new Function("window", readFileSync(join(root, "src/app/window-sessions.js"), "utf8"))(w);
   // The fake is attached after bridge initialization, so no boot restore or
   // real process is started. Only timers for other bridge commands are unref'd.
   const timeout = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; };
@@ -327,6 +328,7 @@ function bridgeHarness({ realTurnStatus = false, htmlForm = null } = {}) {
         return Promise.resolve({ default: approvalMode, projects: {} });
       }
       if (command === "start_session") return Promise.resolve(approvalMode);
+      if (command === "window_bootstrap") return Promise.resolve({ windowId: "main", restore: { tabs: [], active: null, skipped: [] }, transfer: null });
       if (command === "approval_approve_and_grant") {
         if (holdGrant) return new Promise((resolve, reject) => pendingGrants.push({ resolve, reject }));
         return grantError ? Promise.reject(new Error(grantError)) : Promise.resolve(grantUnsaved);
@@ -1208,6 +1210,7 @@ await checkAsync("a reopened refused form renders a working retry control", asyn
   const Babel = createRequire(import.meta.url)(join(root, "src/babel.min.js"));
   const { code } = Babel.transform(readFileSync(join(root, "src/design/chat/form-dialog.jsx"), "utf8"), { presets: ["react"] });
   const window = { Icon: () => null, OMP_HTML_FORM: {} };
+  new Function("window", readFileSync(join(root, "src/app/window-sessions.js"), "utf8"))(window);
   const React = {
     Fragment: "fragment",
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),

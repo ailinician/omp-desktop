@@ -62,7 +62,7 @@ function harness(initial = null, { unguarded = false, boot = false, tweaks = {} 
   };
   for (const file of ["app/live-voice.js", "app/turn-status.js", "app/attention.js", "app/notify-sound.js", "app/ask-dialog.js", "app/project-nav.js",
     "app/transcript-merge.js", "app/stream-delta.js", "app/approval.js", "app/live-context.js", "app/approval-mode.js", "app/session-title.js",
-    "app/session-prefs.js", "app/message-queue.js", "app/goal.js", "app/prompt-history.js"]) load(w, file);
+    "app/session-prefs.js", "app/message-queue.js", "app/goal.js", "app/prompt-history.js", "app/window-sessions.js"]) load(w, file);
   const timeout = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; };
   let liveSource = readFileSync(`${root}src/live.js`, "utf8");
   if (unguarded) {
@@ -80,6 +80,7 @@ function harness(initial = null, { unguarded = false, boot = false, tweaks = {} 
           return Promise.resolve(null);
         }
         if (command === "list_profiles") return Promise.resolve({ profiles: [{ id: "default", name: "default" }] });
+        if (command === "window_bootstrap") return Promise.resolve({ windowId: "main", restore: { tabs: [], active: null, skipped: [] }, transfer: null });
         if (command === "start_session") {
           const mode = modes.projects[args?.args?.cwd] ?? modes.default;
           if (startHold) {
@@ -531,7 +532,7 @@ await check("#89: a turn started after the tab was left makes the close, quit an
   h.fire("window://close-requested", null); // Rust held an OS close
   await flush(2);
   const quit = h.getSnapshot()?.closeConfirm;
-  assert.equal(quit?.kind, "quit", "quitting asks first");
+  assert.equal(quit?.kind, "window", "closing a window asks about its own busy conversations");
   assert.deepEqual(quit.tabs.map(t => t.id), [a], "naming the busy background tab");
   h.bridge.resolveCloseConfirm(false);
   await flush(2);
@@ -580,7 +581,7 @@ await check("#89: the close and quit decisions re-read the tracker first", async
   h.setRust({ [a]: { busy: false, asks: 1, asksOpened: 1, background: false } });
   h.fire("window://close-requested", null);
   await flush(2);
-  assert.equal(h.getSnapshot()?.closeConfirm?.kind, "quit", "the fresh read makes the quit ask");
+  assert.equal(h.getSnapshot()?.closeConfirm?.kind, "window", "the fresh read makes the window close ask");
   assert.equal(h.getSnapshot().closeConfirm.tabs[0].state, "waiting for your answer");
   h.bridge.resolveCloseConfirm(false);
   await flush(2);

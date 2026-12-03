@@ -15,7 +15,7 @@ const { approvalInfo: _AskApprovalInfo } = window.OMP_APPROVAL;
 // send chord (constants.js isSubmitKey); the single-line input keeps Enter.
 function AskBubble({ msg, idx, highlighted, onAnswer, onAnswerDialog, onAnswerForm, onConfirm, onCancelAsk, onGrant, hasProjectPath, submitKey = "enter" }) {
   window.OMP_I18N.useLocale();
-  const [draft, setDraft] = React.useState(msg.method === "editor" ? (msg.prefill ?? "") : "");
+  const [draft, setDraft] = window.OMP_WINDOW_SESSIONS.useDraftState(msg.sessionId ?? window.OMP_BRIDGE?.activeSessionId, `ask-input:${msg.id}`, msg.method === "editor" ? (msg.prefill ?? "") : "");
   const [expanded, setExpanded] = React.useState(false);
   const detailsId = React.useId();
   const done = msg.answered || msg.cancelled;

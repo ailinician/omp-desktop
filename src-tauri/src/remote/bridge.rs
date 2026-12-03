@@ -12,8 +12,6 @@ use super::hub::Hub;
 use super::manager::RemoteManager;
 use super::tracker::{tracker, AttentionSnapshot, TrackerSink, Transition};
 
-/// The webview whose listeners answer phone requests.
-const MAIN_WINDOW: &str = "main";
 
 /// Emits what the hub and the manager have to say to the desktop webview.
 pub struct TauriRemoteEmit(pub AppHandle);
@@ -28,14 +26,25 @@ impl TauriRemoteEmit {
 
 impl RemoteEmit for TauriRemoteEmit {
     fn watch(&self, tab_ids: &[String]) {
-        self.send("remote://watch", tab_ids);
+        let mut groups = HashMap::<String, Vec<String>>::new();
+        for id in tab_ids { if let Some(window) = crate::windows::session_owner(&self.0, id) { groups.entry(window).or_default().push(id.clone()); } }
+        for (window, ids) in groups {
+            if let Err(error) = self.0.emit_to(window, "remote://watch", ids) { eprintln!("[omp-desktop] forwarding phone watch: {error}"); }
+        }
     }
 
     /// The manager turns connection changes into a `status` call.
     fn connections(&self, _device_ids: &[String]) {}
 
     fn action(&self, action: &Action) {
-        self.send("remote://action", action);
+        let Some(manager) = self.0.try_state::<Arc<RemoteManager>>() else { return; };
+        if let Some(window) = crate::windows::session_owner(&self.0, &action.tab_id) {
+            if manager.hub().is_window_ready(&window) {
+                manager.hub().select_tab(&action.tab_id, |id| crate::windows::session_owner(&self.0, id), Some(&window));
+                if self.0.emit_to(window, "remote://action", action).is_ok() { return; }
+            }
+        }
+        manager.hub().action_result(&action.req_id, false, Some("The conversation's window is loading or closed"));
     }
 
     fn status(&self, status: &Status) {
@@ -231,12 +240,23 @@ pub fn stop(app: &AppHandle) {
 /// A page load or navigation drops the webview's listeners: phones get 4503
 /// until the page announces itself again with `remote_ready(true)`.
 pub fn on_page_load(webview: &Webview, started: bool) {
-    if started && webview.label() == MAIN_WINDOW {
+    if started && crate::open_tabs::is_window_label(webview.label()) {
         if let Some(manager) = webview.app_handle().try_state::<Arc<RemoteManager>>() {
-            let manager = Arc::clone(&*manager);
-            tauri::async_runtime::spawn_blocking(move || manager.hub().set_ready(false));
+            manager.hub().window_ready(webview.label(), false);
         }
     }
+}
+
+pub fn ownership_changed(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<Arc<RemoteManager>>() {
+        let preferred = crate::windows::focused_window(app).map(|window| window.label().to_owned());
+        manager.hub().republish_windows(|id| crate::windows::session_owner(app, id), preferred.as_deref());
+    }
+}
+
+pub fn window_closed(app: &AppHandle, window: &str) {
+    if let Some(manager) = app.try_state::<Arc<RemoteManager>>() { manager.hub().forget_window(window); }
+    ownership_changed(app);
 }
 
 #[cfg(test)]

@@ -116,7 +116,7 @@ function TierMenu({ model, tier = "auto", tariff = null, isStreaming = false, on
 // ── The composer (input + plan/steer modes + send) ────────────────────
 // `submitKey` ("enter" | "ctrl+enter") and `pasteCollapseLines` come from the
 // tweaks (Settings › Composer); the defaults match TWEAK_DEFAULTS.
-function Composer({ sessionId, sessionIds, onSend, onPick, planMode, onTogglePlan, planBlocked = "", goalMode = false, goalTint = false, onToggleGoal, goalBlocked = "", goalStrip = null, btwOpen = false, btwRunning = false, btwCount = 0, onToggleBtw, onOpenCmd, onOpenModel, currentModel, thinking, onLoadThinkingLevels, onSetThinking, serviceTier = "auto", tierTariff = null, onSetServiceTier, isStreaming, backgroundWork = false, restartNote = false, onAbort, onApprove, annotationCount = 0, microcopy, onFollowUp, draftInsert, promptHistory = [], promptInsert, queue, queueSending, onRemoveQueued, onPromoteQueued, onSendQueuedNow, browserChips = [], onRemoveBrowserChip, onBrowserChipClick, fileChips = [], onRemoveFileChip, onFileChipClick, submitKey = "enter", pasteCollapseLines = 5, liveVoice, liveError, onLiveAction, codexLogin = null, voiceSpectrum = null, dictation, dictationError, onDictationAction, dictationCompleted, onAckDictation }) {
+function Composer({ sessionId, sessionIds, draftStateRef, windowTransfer, onTransferApplied, onSend, onPick, planMode, onTogglePlan, planBlocked = "", goalMode = false, goalTint = false, onToggleGoal, goalBlocked = "", goalStrip = null, btwOpen = false, btwRunning = false, btwCount = 0, onToggleBtw, onOpenCmd, onOpenModel, currentModel, thinking, onLoadThinkingLevels, onSetThinking, serviceTier = "auto", tierTariff = null, onSetServiceTier, isStreaming, backgroundWork = false, restartNote = false, onAbort, onApprove, annotationCount = 0, microcopy, onFollowUp, draftInsert, promptHistory = [], promptInsert, queue, queueSending, onRemoveQueued, onPromoteQueued, onSendQueuedNow, browserChips = [], onRemoveBrowserChip, onBrowserChipClick, fileChips = [], onRemoveFileChip, onFileChipClick, submitKey = "enter", pasteCollapseLines = 5, liveVoice, liveError, onLiveAction, codexLogin = null, voiceSpectrum = null, dictation, dictationError, onDictationAction, dictationCompleted, onAckDictation }) {
   // Drafts are per tab (issue #28). The composer stays mounted across tab
   // switches and keeps one draft per session id (app/session-ui.js
   // DRAFT_IDLE): text, pending image attachments (sent alongside the next
@@ -128,6 +128,14 @@ function Composer({ sessionId, sessionIds, onSend, onPick, planMode, onTogglePla
   // image preparation landing after a switch: it goes back to the tab it
   // was started in.
   const [drafts, setDrafts] = React.useState({});
+  if (draftStateRef) draftStateRef.current = drafts;
+  const restoredTransfer = React.useRef(null);
+  React.useLayoutEffect(() => {
+    if (!windowTransfer || restoredTransfer.current === windowTransfer.token) return;
+    restoredTransfer.current = windowTransfer.token;
+    setDrafts(map => ({ ...map, [windowTransfer.sessionId]: windowTransfer.extra.draft ?? DRAFT_IDLE }));
+    onTransferApplied(windowTransfer.token);
+  }, [windowTransfer, onTransferApplied]);
   const draft = draftEntryOf(drafts, sessionId, DRAFT_IDLE);
   const { text, attachments, pendingImages } = draft;
   // What the draft can send. A goal needs its objective as text; a steer
@@ -1174,9 +1182,9 @@ function _btwLatestTurn(record) {
   return turns[turns.length - 1] ?? null;
 }
 
-function BtwPopover({ open, records = [], initialQuestion = "", initialNonce = 0, submitKey = "enter", onClose, onInsert }) {
-  const [selectedId, setSelectedId] = React.useState(null);
-  const [draft, setDraft] = React.useState("");
+function BtwPopover({ sessionId, open, records = [], initialQuestion = "", initialNonce = 0, submitKey = "enter", onClose, onInsert }) {
+  const [selectedId, setSelectedId] = window.OMP_WINDOW_SESSIONS.useDraftState(sessionId, "btw-selected", null);
+  const [draft, setDraft] = window.OMP_WINDOW_SESSIONS.useDraftState(sessionId, "btw-draft", "");
   const [error, setError] = React.useState(null);
   const [sending, setSending] = React.useState(false);
   const inputRef = React.useRef(null);

@@ -71,7 +71,7 @@ check("the other fields are still routed, with their defaults", () => {
   assert.deepEqual(got.setMessages, ["m"]);
   assert.deepEqual(got.setModelState, { id: "" }, "no model falls back to the null model");
   assert.equal(got.setStartupProfileId, "default");
-  assert.equal("setActiveSessionId" in got, false, "no active session id, no call");
+  assert.equal(got.setActiveSessionId, null, "an empty window clears its previous active conversation");
   assert.deepEqual(push({ activeSessionId: "s1" }).filter(([n]) => n === "setActiveSessionId"), [["setActiveSessionId", "s1"]]);
 });
 

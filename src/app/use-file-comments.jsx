@@ -171,6 +171,7 @@ function useFileComments({ bridge, tabId, sessionIds, open, setOpen, project, ed
     changedCount: tree?.changed ?? 0,
     file: selected && file.key === fileKey ? file : null,
     marks, counts, commentedOnly,
+    marksIn: id => _UFC.marksOf(marksAll, id),
     ...actions,
   };
 }

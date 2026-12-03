@@ -34,7 +34,7 @@ use crate::config_file::ConfigFile;
 pub const MAX_TABS: usize = 64;
 
 /// One open tab, as `live.js` saves it and as a restore hands it back.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenTab {
     /// Project folder; empty for a pathless tab (a resumed session with no
@@ -50,10 +50,13 @@ pub struct OpenTab {
     /// Tab label at save time, shown until omp reports the session's title.
     #[serde(default)]
     pub name: Option<String>,
+    /// Runtime identity used to fence stale layout writes after a move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// The persisted layout: tabs in order plus the active tab's index.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layout {
     #[serde(default)]
@@ -73,6 +76,41 @@ pub struct Restore {
     pub skipped: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bounds {
+    pub width: f64,
+    pub height: f64,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self { width: 1320.0, height: 760.0, x: None, y: None, maximized: false }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WindowLayout {
+    #[serde(flatten)]
+    pub layout: Layout,
+    #[serde(default)]
+    pub bounds: Bounds,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Workspace {
+    pub windows: std::collections::BTreeMap<String, WindowLayout>,
+}
+
+pub fn is_window_label(label: &str) -> bool {
+    label == "main" || label.strip_prefix("omp-window-")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Manages `<app config dir>/open-tabs.json`.
 pub struct OpenTabsStore {
     /// The file, or memory (no app config folder: the layout lasts for the
@@ -89,18 +127,29 @@ impl OpenTabsStore {
         }
     }
 
-    /// The saved layout, checked against the file system (see
-    /// [`restorable`]). Unlocked for the same reason as
-    /// `RecentProjectsStore::list` (`write_atomic` never exposes a
-    /// half-written file).
-    pub fn load(&self) -> Restore {
-        restorable(self.backing.read_or_default())
+    /// Read all window layouts, migrating the older single-window file.
+    pub fn load(&self) -> Workspace {
+        let raw: serde_json::Value = self.backing.read_or_default();
+        let mut workspace = if raw.get("windows").is_some() {
+            serde_json::from_value::<Workspace>(raw).unwrap_or_default()
+        } else if raw.is_object() {
+            let layout = serde_json::from_value::<Layout>(raw).unwrap_or_default();
+            Workspace { windows: [("main".to_owned(), WindowLayout { layout, bounds: Bounds::default() })].into() }
+        } else { Workspace::default() };
+        workspace.windows.retain(|label, _| is_window_label(label));
+        for saved in workspace.windows.values_mut() {
+            saved.layout = sanitize(std::mem::take(&mut saved.layout));
+            if !saved.bounds.width.is_finite() || !saved.bounds.height.is_finite()
+                || saved.bounds.width < 480.0 || saved.bounds.height < 320.0
+            {
+                saved.bounds = Bounds::default();
+            }
+        }
+        workspace
     }
 
-    /// Replace the saved layout with `layout`. Written as is: the file is
-    /// untrusted anyway, so [`restorable`] sanitises it on the way back.
-    pub fn save(&self, layout: &Layout) -> Result<(), String> {
-        self.backing.write(layout)
+    pub fn save(&self, workspace: &Workspace) -> Result<(), String> {
+        self.backing.write(workspace)
     }
 }
 
@@ -128,7 +177,7 @@ fn sanitize(mut layout: Layout) -> Layout {
 ///   omp cannot start there.
 /// - A pathless tab without a conversation has nothing left to reopen and
 ///   is dropped silently.
-fn restorable(layout: Layout) -> Restore {
+pub(crate) fn restorable(layout: Layout) -> Restore {
     let Layout { tabs, active } = sanitize(layout);
     let mut out = Vec::with_capacity(tabs.len());
     let mut skipped = Vec::new();
@@ -226,7 +275,17 @@ mod tests {
             profile: Some("work".to_owned()),
             session_file: session_file.map(str::to_owned),
             name: Some("label".to_owned()),
+            id: None,
         }
+    }
+
+    fn restore_main(store: &OpenTabsStore) -> Restore {
+        let saved = store.load().windows.remove("main").unwrap_or_default();
+        restorable(saved.layout)
+    }
+
+    fn save_main(store: &OpenTabsStore, layout: Layout) -> Result<(), String> {
+        store.save(&Workspace { windows: [("main".to_owned(), WindowLayout { layout, bounds: Bounds::default() })].into() })
     }
 
     #[test]
@@ -235,14 +294,12 @@ mod tests {
         let a = dir.folder("a");
         let b = dir.folder("b");
         let conv = dir.file("conv.jsonl");
-        store
-            .save(&Layout {
-                tabs: vec![tab(&a, None), tab(&b, Some(&conv))],
-                active: Some(1),
-            })
-            .expect("save");
+        save_main(&store, Layout {
+            tabs: vec![tab(&a, None), tab(&b, Some(&conv))],
+            active: Some(1),
+        }).expect("save");
 
-        let got = store.load();
+        let got = restore_main(&store);
         assert_eq!(got.layout.tabs, vec![tab(&a, None), tab(&b, Some(&conv))]);
         assert_eq!(got.layout.active, Some(1));
         assert_eq!(got.skipped, Vec::<String>::new());
@@ -251,12 +308,12 @@ mod tests {
     #[test]
     fn missing_or_corrupt_file_restores_nothing() {
         let (store, dir) = scratch_store();
-        let empty = store.load();
+        let empty = restore_main(&store);
         assert!(empty.layout.tabs.is_empty() && empty.layout.active.is_none());
 
         fs::create_dir_all(&dir.0).expect("create scratch dir");
         fs::write(dir.0.join("open-tabs.json"), b"{ not json").expect("write");
-        let corrupt = store.load();
+        let corrupt = restore_main(&store);
         assert!(corrupt.layout.tabs.is_empty() && corrupt.layout.active.is_none());
     }
 
@@ -266,21 +323,19 @@ mod tests {
         let a = dir.folder("a");
         let gone = dir.missing("gone");
         let store = OpenTabsStore::new(None);
-        let empty = store.load();
+        let empty = restore_main(&store);
         assert!(empty.layout.tabs.is_empty() && empty.layout.active.is_none());
 
-        store
-            .save(&Layout {
-                tabs: vec![tab(&gone, None), tab(&a, None)],
-                active: Some(1),
-            })
-            .expect("save");
+        save_main(&store, Layout {
+            tabs: vec![tab(&gone, None), tab(&a, None)],
+            active: Some(1),
+        }).expect("save");
         // The same sanitising restore as a file-backed store.
-        let got = store.load();
+        let got = restore_main(&store);
         assert_eq!(got.layout.tabs, vec![tab(&a, None)]);
         assert_eq!(got.layout.active, Some(0));
         assert_eq!(got.skipped, vec![gone]);
-        assert_eq!(OpenTabsStore::new(None).load().layout.tabs, Vec::new());
+        assert_eq!(restore_main(&OpenTabsStore::new(None)).layout.tabs, Vec::new());
     }
 
     #[test]
@@ -342,14 +397,9 @@ mod tests {
         let (store, dir) = scratch_store();
         let folder = dir.folder("p");
         let tabs = (0..=MAX_TABS).map(|_| tab(&folder, None)).collect();
-        store
-            .save(&Layout {
-                tabs,
-                active: Some(MAX_TABS),
-            })
-            .expect("save");
+        save_main(&store, Layout { tabs, active: Some(MAX_TABS) }).expect("save");
 
-        let got = store.load();
+        let got = restore_main(&store);
         assert_eq!(got.layout.tabs.len(), MAX_TABS);
         assert_eq!(got.layout.active, None);
     }
@@ -362,6 +412,7 @@ mod tests {
                 profile: Some(String::new()),
                 session_file: Some(String::new()),
                 name: Some(String::new()),
+                id: None,
             }],
             active: Some(0),
         });
@@ -403,5 +454,29 @@ mod tests {
                 "skipped": ["/gone"],
             })
         );
+    }
+
+    #[test]
+    fn window_layouts_round_trip_separately_and_legacy_layouts_migrate() {
+        let (store, dir) = scratch_store();
+        let a = dir.folder("a");
+        let b = dir.folder("b");
+        let mut workspace = Workspace::default();
+        for (label, path) in [("main", &a), ("omp-window-1", &b)] {
+            workspace.windows.insert(label.to_owned(), WindowLayout {
+                layout: Layout { tabs: vec![tab(path, None)], active: Some(0) },
+                bounds: Bounds::default(),
+            });
+        }
+        store.save(&workspace).expect("save windows");
+        let saved = store.load();
+        assert_eq!(saved.windows["main"].layout.tabs[0].path, a);
+        assert_eq!(saved.windows["omp-window-1"].layout.tabs[0].path, b);
+        fs::write(dir.0.join("open-tabs.json"), serde_json::to_vec(&Layout {
+            tabs: vec![tab(&a, None)], active: Some(0),
+        }).expect("serialize legacy")).expect("write legacy");
+        let migrated = store.load();
+        assert_eq!(migrated.windows.len(), 1);
+        assert_eq!(migrated.windows["main"].layout.tabs[0].path, a);
     }
 }

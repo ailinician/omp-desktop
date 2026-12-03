@@ -82,12 +82,14 @@ pub async fn remote_regenerate_cert(app: AppHandle) -> Result<Status, String> {
 }
 
 #[tauri::command]
-pub async fn remote_publish(payload: PublishPayload, app: AppHandle) -> Result<(), String> {
+pub async fn remote_publish(window: tauri::WebviewWindow, payload: PublishPayload, app: AppHandle) -> Result<(), String> {
+    let label = window.label().to_owned();
+    let owner_app = app.clone();
     with_manager(app, move |manager| {
-        manager.hub().publish(payload);
+        let preferred = crate::windows::focused_window(&owner_app).map(|window| window.label().to_owned());
+        manager.hub().publish_window(&label, payload, |id| crate::windows::session_owner(&owner_app, id), preferred.as_deref());
         Ok(())
-    })
-    .await
+    }).await
 }
 
 #[tauri::command]
@@ -105,12 +107,9 @@ pub async fn remote_action_result(
 }
 
 #[tauri::command]
-pub async fn remote_ready(ready: bool, app: AppHandle) -> Result<(), String> {
-    with_manager(app, move |manager| {
-        manager.hub().set_ready(ready);
-        Ok(())
-    })
-    .await
+pub async fn remote_ready(window: tauri::WebviewWindow, ready: bool, app: AppHandle) -> Result<(), String> {
+    let label = window.label().to_owned();
+    with_manager(app, move |manager| { manager.hub().window_ready(&label, ready); Ok(()) }).await
 }
 
 #[tauri::command]
