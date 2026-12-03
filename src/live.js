@@ -3319,7 +3319,8 @@
               state.rpcState = { ...state.rpcState, fastModeEnabled: false, fastModeActive: false, slowModeEnabled: false };
             }
             if (state.model?.provider !== "vertex-key") {
-              _send({ type: wasSlow ? "set_slow_mode" : "set_fast_mode", enabled: false });
+              if (wasSlow) _send({ type: "set_slow_mode", enabled: false });
+              else _send({ type: "set_fast_mode", enabled: false });
             }
             _refreshCtx();
             notify();
@@ -4706,7 +4707,9 @@
           }
         } else {
           const slow = next.startsWith("slow-");
-          const data = await _sendWithResponse({ type: slow ? "set_slow_mode" : "set_fast_mode", enabled: true }, QUICK_CMD_TIMEOUT_MS);
+          const data = slow
+            ? await _sendWithResponse({ type: "set_slow_mode", enabled: true }, QUICK_CMD_TIMEOUT_MS)
+            : await _sendWithResponse({ type: "set_fast_mode", enabled: true }, QUICK_CMD_TIMEOUT_MS);
           if (data?.enabled !== true) throw new Error("Service tier was not enabled.");
           if (current() && state.rpcState) {
             state.rpcState = { ...state.rpcState, fastModeEnabled: !slow, fastModeActive: data.active === true, slowModeEnabled: slow };
