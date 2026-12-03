@@ -1332,7 +1332,7 @@ mod tests {
         assert!(h.s.run(&key("s2", "t")).is_some());
         assert!(h.s.run(&key(GLOBAL_KEY, "g")).is_some(), "global survives");
         assert_eq!(h.s.session_ctx("s1"), None);
-        assert_eq!(h.s.active_applicable(), (None, vec![]));
+        assert_eq!(h.s.applicable_for(h.s.active.as_deref()), (None, vec![]));
     }
 
     #[test]
@@ -2069,10 +2069,10 @@ mod tests {
         assert_eq!(starts(&h.activate(Some("s1"))), vec![]);
     }
 
-    // ── active_applicable ─────────────────────────────────────────────────
+    // ── applicable_for ────────────────────────────────────────────────────
 
     #[test]
-    fn active_applicable_lists_matching_approved_enabled_plugins() {
+    fn applicable_for_lists_matching_approved_enabled_plugins() {
         let mut w = tab("w");
         w.match_path = Some("/work".into());
         let mut gw = global("gw");
