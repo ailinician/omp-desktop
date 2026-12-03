@@ -1,7 +1,9 @@
 /* ═════════════════════════════════════════════════════════════════════
    app/ask-dialog.js — omp's ask dialog. Pure functions only; live.js
    keeps the request on its ask message, design/chat/ask-dialog.jsx
-   renders it and holds the picks not sent yet.
+   renders it and holds the picks not sent yet. It also holds `selectRows`,
+   the rows of a `select` bubble (desktop chat/ask-bubble.jsx, and the
+   phone, which is served this file as /ask-dialog.js: window-only).
 
    Once `set_ask_dialog` is enabled, every question of one ask tool call
    arrives as a single `extension_ui_request` with `method: "ask"`, and
@@ -143,8 +145,96 @@
     return runs;
   }
 
+  function answerParts(entry) {
+    const parts = Array.isArray(entry?.selectedOptions)
+      ? entry.selectedOptions.map(label => nonBlank(label)?.trim()).filter(Boolean)
+      : [];
+    if (nonBlank(entry?.customInput)) parts.push(entry.customInput.trim());
+    return parts;
+  }
+
+  /** The settled desktop bubble's one-line summary. Cancellation (including
+   *  omp closing a timed-out dialog) keeps the existing status wording; an
+   *  answered multi-question dialog exposes its non-empty answer count for
+   *  translated plurals (or the lone answer when only one question was filled).
+   *  A form reports its visible answers only; hidden inputs never show. A
+   *  form the desktop could not read carries the desktop's own title (a
+   *  source string or `{text, vars}`): `promptSource` holds it for
+   *  translation, `prompt` its English text. That form is refused, not
+   *  cancelled (omp's turn goes on), so its status is `not shown` unless omp
+   *  withdrew it (`closed by omp`). */
+  function collapsedSummary(msg) {
+    if (!msg?.answered && !msg?.cancelled) return null;
+    const own = msg?.method === "form" && !msg.form && msg.title ? msg.title : null;
+    const promptSource = typeof own === "string" ? { text: own } : own?.text ? own : null;
+    const formPrompt = msg?.method === "form" && msg.form ? window.OMP_HTML_FORM?.summaryPrompt(msg.form) : "";
+    const source = promptSource
+      ? window.OMP_HTML_FORM?.errorText(promptSource) ?? promptSource.text
+      : nonBlank(msg.title) ?? nonBlank(msg.message) ?? nonBlank(formPrompt) ?? msg.questions?.[0]?.question ?? "";
+    const prompt = String(source).trimStart().split(/\r?\n/, 1)[0].trim();
+    if (msg.cancelled) {
+      const refused = msg.method === "form" && !msg.form;
+      const status = msg.closedByOmp ? "closed by omp" : refused ? "not shown" : "cancelled";
+      return { answer: null, answerCount: null, status, prompt, ...(promptSource ? { promptSource } : {}), negative: true };
+    }
+
+    let answer = nonBlank(msg.answer);
+    let answerCount = null;
+    if (msg.method === "ask") {
+      const answered = (Array.isArray(msg.answers) ? msg.answers : [])
+        .map(answerParts)
+        .filter(parts => parts.length > 0);
+      if (answered.length > 1) {
+        answer = null;
+        answerCount = answered.length;
+      } else {
+        answer = answered.length === 1 ? answered[0].join(", ") : null;
+      }
+    } else if (msg.method === "form") {
+      const shown = msg.form ? window.OMP_HTML_FORM?.summary(msg.form, msg.data) : null;
+      answer = shown?.answer ?? null;
+      answerCount = shown?.count ?? null;
+    }
+    const isChoice = !msg.method || msg.method === "select" || msg.method === "confirm";
+    const status = answer === null && answerCount === null ? "nothing picked" : null;
+    return {
+      answer,
+      answerCount,
+      status,
+      prompt,
+      ...(promptSource ? { promptSource } : {}),
+      negative: status !== null || (isChoice && answer?.trim().toLowerCase() === "deny"),
+    };
+  }
+
+  /** The rows of a `select` request (a tool approval, an extension picker, or
+   *  one choice field of an ask form), from omp's optional `selectionMarker`
+   *  ("radio" | "checkbox"), `checkedIndices` and `markableCount` (the marker
+   *  covers the first `markableCount` rows; later ones are actions such as
+   *  "Done selecting"). omp's fields arrive raw and are validated here;
+   *  anything malformed reads as absent. With no marker every row is a radio
+   *  and `markableCount` is ignored. Per row: its `mark` ("radio" | "box" |
+   *  null) and `role` ("radio" | "checkbox" | null), whether it is `checked`
+   *  (filled mark) and whether it is the answer the bubble was `picked` with.
+   *  Also served to the phone: touches `window` only. */
+  function selectRows(msg) {
+    const options = Array.isArray(msg?.options) ? msg.options : [];
+    const marker = msg?.selectionMarker === "checkbox" || msg?.selectionMarker === "radio" ? msg.selectionMarker : null;
+    const count = msg?.markableCount;
+    const markable = marker && Number.isInteger(count) && count >= 0 ? Math.min(count, options.length) : options.length;
+    const checkedIndices = Array.isArray(msg?.checkedIndices) ? msg.checkedIndices : [];
+    const rows = options.map((opt, index) => {
+      const label = typeof opt === "string" ? opt : String(opt?.label ?? "");
+      const picked = msg.answered === true && msg.answer === label;
+      if (index >= markable) return { label, mark: null, role: null, checked: false, picked };
+      if (marker === "checkbox") return { label, mark: "box", role: "checkbox", checked: checkedIndices.includes(index), picked };
+      return { label, mark: "radio", role: "radio", checked: picked, picked };
+    });
+    return { group: marker === "checkbox" ? "group" : "radiogroup", rows };
+  }
+
   window.OMP_ASK_DIALOG = {
     parseQuestions, emptyDraft, pick, type, unanswered, missing, answersOnClick, answers, timeoutLabel, timeoutNote,
-    codeRuns,
+    codeRuns, collapsedSummary, selectRows,
   };
 })();

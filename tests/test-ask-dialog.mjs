@@ -12,6 +12,8 @@ import { dirname, join } from "node:path";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const win  = {};
 // eslint-disable-next-line no-new-func
+new Function("window", readFileSync(join(root, "src/app/html-form.js"), "utf8"))(win);
+// eslint-disable-next-line no-new-func
 new Function("window", readFileSync(join(root, "src/app/ask-dialog.js"), "utf8"))(win);
 const A = win.OMP_ASK_DIALOG;
 
@@ -217,6 +219,300 @@ check("backtick pairs become code runs; an unpaired backtick stays literal", () 
   ]);
   assert.deepEqual(A.codeRuns("it`s fine"), [{ code: false, text: "it`s fine" }]);
   assert.deepEqual(A.codeRuns(""), []);
+});
+
+// ── collapsedSummary: the desktop's one-line settled bubble ─────────────
+
+check("collapsedSummary: an open prompt stays expanded", () => {
+  assert.equal(A.collapsedSummary({ title: "Continue?", answered: false, cancelled: false }), null);
+});
+
+check("collapsedSummary: a select uses its picked label and the title's first line", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "select", title: "Allow tool: bash\nCommand: npm test", options: ["Approve", "Deny"],
+    answered: true, cancelled: false, answer: "Approve",
+  }), { answer: "Approve", answerCount: null, status: null, prompt: "Allow tool: bash", negative: false });
+});
+
+check("collapsedSummary: a denied confirm is neutral, not a success", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "confirm", title: "Deploy?", answered: true, cancelled: false, answer: "Deny",
+  }), { answer: "Deny", answerCount: null, status: null, prompt: "Deploy?", negative: true });
+});
+
+check("collapsedSummary: an input answer uses the typed text", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "input", title: "Name?", answered: true, cancelled: false, answer: "omp",
+  }), { answer: "omp", answerCount: null, status: null, prompt: "Name?", negative: false });
+});
+
+check("collapsedSummary: an editor answer uses the typed text", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "editor", title: "Notes?", answered: true, cancelled: false, answer: "First line\nSecond line",
+  }), { answer: "First line\nSecond line", answerCount: null, status: null, prompt: "Notes?", negative: false });
+});
+
+check("collapsedSummary: a blank editor answer reads as nothing picked", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "editor", title: "Notes?", answered: true, cancelled: false, answer: " \n\t ",
+  }), { answer: null, answerCount: null, status: "nothing picked", prompt: "Notes?", negative: true });
+});
+
+check("collapsedSummary: a denied approval is negative", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "select", title: "Allow tool: bash", options: ["Approve", "Deny"],
+    answered: true, cancelled: false, answer: "Deny",
+  }), { answer: "Deny", answerCount: null, status: null, prompt: "Allow tool: bash", negative: true });
+});
+
+check("collapsedSummary: a checkbox select uses its picked label", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "select", title: "Choose features", selectionMarker: "checkbox",
+    answered: true, cancelled: false, answer: "Done selecting",
+  }), { answer: "Done selecting", answerCount: null, status: null, prompt: "Choose features", negative: false });
+});
+
+check("collapsedSummary: a one-question dialog with nothing picked shows its status", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "ask", title: "Extras?", answered: true, cancelled: false,
+    answers: [{ id: "extras", selectedOptions: [] }],
+  }), { answer: null, answerCount: null, status: "nothing picked", prompt: "Extras?", negative: true });
+});
+
+check("collapsedSummary: missing dialog answers show the nothing-picked status", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "ask", title: "Extras?", answered: true, cancelled: false, answers: null,
+  }), { answer: null, answerCount: null, status: "nothing picked", prompt: "Extras?", negative: true });
+});
+
+check("collapsedSummary: blank option labels fall back to the nothing-picked status", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "ask", title: "Extras?", answered: true, cancelled: false,
+    answers: [{ id: "extras", selectedOptions: ["", "   "] }],
+  }), { answer: null, answerCount: null, status: "nothing picked", prompt: "Extras?", negative: true });
+  assert.equal(A.collapsedSummary({
+    method: "ask", title: "Extras?", answered: true, cancelled: false,
+    answers: [{ id: "extras", selectedOptions: ["", " Lint "], customInput: " more " }],
+  }).answer, "Lint, more");
+});
+
+check("collapsedSummary: a one-question dialog shows its answer", () => {
+  const summary = A.collapsedSummary({
+    method: "ask", title: "", questions: [{ question: "Which version?\nChoose carefully" }],
+    answered: true, cancelled: false,
+    answers: [{ id: "version", selectedOptions: ["18.4.9 now"] }],
+  });
+  assert.deepEqual(summary, { answer: "18.4.9 now", answerCount: null, status: null, prompt: "Which version?", negative: false });
+});
+
+check("collapsedSummary: a multi-question dialog reports its answer count", () => {
+  const summary = A.collapsedSummary({
+    method: "ask", title: "", questions: [{ question: "One?" }, { question: "Two?" }],
+    answered: true, cancelled: false,
+    answers: [
+      { id: "one", selectedOptions: ["Yes"] },
+      { id: "two", selectedOptions: [], customInput: "Later" },
+    ],
+  });
+  assert.deepEqual(summary, { answer: null, answerCount: 2, status: null, prompt: "One?", negative: false });
+});
+
+check("collapsedSummary: a multi-question dialog ignores empty pick-any answers", () => {
+  assert.deepEqual(A.collapsedSummary({
+    method: "ask", title: "", questions: [{ question: "One?" }, { question: "Two?" }],
+    answered: true, cancelled: false,
+    answers: [
+      { id: "one", selectedOptions: [] },
+      { id: "two", selectedOptions: ["", "   "] },
+    ],
+  }), { answer: null, answerCount: null, status: "nothing picked", prompt: "One?", negative: true });
+  assert.deepEqual(A.collapsedSummary({
+    method: "ask", title: "", questions: [{ question: "One?" }, { question: "Two?" }],
+    answered: true, cancelled: false,
+    answers: [
+      { id: "one", selectedOptions: ["Lint"] },
+      { id: "two", selectedOptions: [] },
+    ],
+  }), { answer: "Lint", answerCount: null, status: null, prompt: "One?", negative: false });
+  assert.deepEqual(A.collapsedSummary({
+    method: "ask", title: "", questions: [{ question: "One?" }, { question: "Two?" }, { question: "Three?" }],
+    answered: true, cancelled: false,
+    answers: [
+      { id: "one", selectedOptions: ["Yes"] },
+      { id: "two", selectedOptions: [] },
+      { id: "three", selectedOptions: [], customInput: "Later" },
+    ],
+  }), { answer: null, answerCount: 2, status: null, prompt: "One?", negative: false });
+});
+
+check("collapsedSummary: leading blank lines are skipped and confirm falls back to message", () => {
+  assert.equal(A.collapsedSummary({
+    method: "select", title: "\n  Allow tool: bash\nCommand: ls", answered: true, answer: "Approve",
+  }).prompt, "Allow tool: bash");
+  assert.deepEqual(A.collapsedSummary({
+    method: "confirm", title: "", message: "\nDelete temp files?\nCannot be undone",
+    answered: true, cancelled: false, answer: "Confirm",
+  }), { answer: "Confirm", answerCount: null, status: null, prompt: "Delete temp files?", negative: false });
+});
+
+check("collapsedSummary: free-text 'deny' is not styled as a negative choice", () => {
+  assert.equal(A.collapsedSummary({
+    method: "input", title: "Word?", answered: true, cancelled: false, answer: "deny",
+  }).negative, false);
+  assert.equal(A.collapsedSummary({
+    method: "editor", title: "Notes?", answered: true, cancelled: false, answer: "Deny",
+  }).negative, false);
+});
+
+check("collapsedSummary: cancellation and omp-side timeout keep their status wording", () => {
+  assert.deepEqual(A.collapsedSummary({ title: "Continue?", answered: false, cancelled: true }),
+    { answer: null, answerCount: null, status: "cancelled", prompt: "Continue?", negative: true });
+  assert.deepEqual(A.collapsedSummary({ title: "Continue?", answered: false, cancelled: true, closedByOmp: true }),
+    { answer: null, answerCount: null, status: "closed by omp", prompt: "Continue?", negative: true });
+});
+
+check("collapsedSummary: a form uses its visible answer and section title, never hidden input", () => {
+  const form = {
+    sections: [{ title: "Setup", fieldset: true, blocks: [] }],
+    fields: [{ kind: "choice", name: "db", multi: false, select: false, other: true, label: "", required: false, options: [{ value: "pg", label: "Postgres", checked: true, disabled: false }] }],
+    hidden: [["token", "secret"]],
+  };
+  assert.deepEqual(A.collapsedSummary({ method: "form", answered: true, form, data: { token: "secret", db: "pg" } }), {
+    answer: "Postgres", answerCount: null, status: null, prompt: "Setup", negative: false,
+  });
+  assert.deepEqual(A.collapsedSummary({ method: "form", answered: true, form, data: { db: "pg", token: "secret" }, title: "Override" }), {
+    answer: "Postgres", answerCount: null, status: null, prompt: "Override", negative: false,
+  });
+  // An unreadable form's title is the desktop's own source string (or a
+  // `{text, vars}`): handed over for translation, never as omp text.
+  assert.deepEqual(A.collapsedSummary({ method: "form", cancelled: true, form: null, formError: { text: "The form is empty." }, title: "Unsupported form" }), {
+    answer: null, answerCount: null, status: "not shown", prompt: "Unsupported form", promptSource: { text: "Unsupported form" }, negative: true,
+  });
+  // Refused, not cancelled: omp's turn goes on, so the status says so; omp's
+  // own withdrawal still wins, and a cancelled parsed form stays `cancelled`.
+  assert.deepEqual(A.collapsedSummary({ method: "form", cancelled: true, closedByOmp: true, form: null, formError: { text: "The form is empty." }, title: "Unsupported form" }), {
+    answer: null, answerCount: null, status: "closed by omp", prompt: "Unsupported form", promptSource: { text: "Unsupported form" }, negative: true,
+  });
+  assert.deepEqual(A.collapsedSummary({ method: "form", cancelled: true, form, data: null }), {
+    answer: null, answerCount: null, status: "cancelled", prompt: "Setup", negative: true,
+  });
+  // A field error on a shown form (`formError` with a parsed `form`) is not a refusal.
+  assert.deepEqual(A.collapsedSummary({ method: "form", cancelled: true, form, data: null, formError: { text: "Fix the field “{field}” before sending.", vars: { field: "db" } } }), {
+    answer: null, answerCount: null, status: "cancelled", prompt: "Setup", negative: true,
+  });
+  assert.equal(A.collapsedSummary({ method: "input", cancelled: true, form: null, title: "Word?" }).status, "cancelled");
+  assert.deepEqual(A.collapsedSummary({ method: "form", cancelled: true, form: null, title: { text: "Form for {who}", vars: { who: "Ada" } } }).promptSource,
+    { text: "Form for {who}", vars: { who: "Ada" } });
+  assert.equal(A.collapsedSummary({ method: "form", cancelled: true, form: null, title: { text: "Form for {who}", vars: { who: "Ada" } } }).prompt, "Form for Ada");
+  // A readable form's title is omp's text: no translation source.
+  assert.equal("promptSource" in A.collapsedSummary({ method: "form", answered: true, form, data: {}, title: "Override" }), false);
+});
+
+// ── selectRows: the rows of a `select` request ──────────────────────────
+const row = (label, mark, role, checked, picked = false) => ({ label, mark, role, checked, picked });
+const radios = (...labels) => labels.map(l => row(l, "radio", "radio", false));
+
+check("selectRows: a select with no marker is a radiogroup, nothing checked while unanswered", () => {
+  assert.deepEqual(A.selectRows({ options: ["Approve", "Deny"], answered: false, answer: null }),
+    { group: "radiogroup", rows: radios("Approve", "Deny") });
+  assert.deepEqual(A.selectRows({ options: [] }), { group: "radiogroup", rows: [] });
+});
+
+check("selectRows: the answered row of a radio select is picked and checked", () => {
+  const { group, rows } = A.selectRows({ options: ["Approve", "Deny"], answered: true, answer: "Deny" });
+  assert.equal(group, "radiogroup");
+  assert.deepEqual(rows, [row("Approve", "radio", "radio", false), row("Deny", "radio", "radio", true, true)]);
+});
+
+check("selectRows: a reopened bubble (live.js _reopenAsk drops answered and answer) picks nothing", () => {
+  const answered = { options: ["Approve", "Deny"], answered: true, answer: "Approve" };
+  const { answered: _a, answer: _v, ...reopened } = answered;
+  assert.deepEqual(A.selectRows(reopened).rows, radios("Approve", "Deny"));
+  assert.deepEqual(A.selectRows({ ...answered, answered: false }).rows, radios("Approve", "Deny"));
+});
+
+check("selectRows: a radio marker covers the first markableCount rows, later ones are action rows", () => {
+  const { group, rows } = A.selectRows({
+    options: ["a", "b", "c"], selectionMarker: "radio", checkedIndices: [0, 1], markableCount: 2,
+    answered: true, answer: "b",
+  });
+  assert.equal(group, "radiogroup");
+  assert.deepEqual(rows, [row("a", "radio", "radio", false), row("b", "radio", "radio", true, true), row("c", null, null, false)]);
+  assert.deepEqual(A.selectRows({ options: ["a", "b"], selectionMarker: "radio" }).rows, radios("a", "b"));
+});
+
+check("selectRows: with no marker markableCount and checkedIndices are ignored", () => {
+  const { group, rows } = A.selectRows({ options: ["a", "b", "c"], checkedIndices: [0, 1], markableCount: 1 });
+  assert.equal(group, "radiogroup");
+  assert.deepEqual(rows, radios("a", "b", "c"));
+});
+
+check("selectRows: a checkbox select checks exactly the rows in checkedIndices", () => {
+  const { group, rows } = A.selectRows({
+    options: ["x", "y", "z"], selectionMarker: "checkbox", checkedIndices: [0, 2],
+  });
+  assert.equal(group, "group");
+  assert.deepEqual(rows, [
+    row("x", "box", "checkbox", true), row("y", "box", "checkbox", false), row("z", "box", "checkbox", true),
+  ]);
+});
+
+check("selectRows: rows past markableCount are action rows with no mark, role or checked state", () => {
+  const { group, rows } = A.selectRows({
+    options: ["x", "y", "✔ Done selecting"], selectionMarker: "checkbox", checkedIndices: [1, 2], markableCount: 2,
+  });
+  assert.equal(group, "group");
+  assert.deepEqual(rows, [
+    row("x", "box", "checkbox", false), row("y", "box", "checkbox", true), row("✔ Done selecting", null, null, false),
+  ]);
+});
+
+check("selectRows: the answered row of a checkbox select is picked, its checked state still omp's", () => {
+  const { rows } = A.selectRows({
+    options: ["x", "✔ Done selecting"], selectionMarker: "checkbox", checkedIndices: [], markableCount: 1,
+    answered: true, answer: "✔ Done selecting",
+  });
+  assert.deepEqual(rows, [row("x", "box", "checkbox", false), row("✔ Done selecting", null, null, false, true)]);
+});
+
+check("selectRows: a box row the bubble was answered with stays unchecked unless omp checked it", () => {
+  const { rows } = A.selectRows({
+    options: ["x", "✔ Done selecting"], selectionMarker: "checkbox", checkedIndices: [], markableCount: 1,
+    answered: true, answer: "x",
+  });
+  assert.deepEqual(rows, [row("x", "box", "checkbox", false, true), row("✔ Done selecting", null, null, false)]);
+});
+
+check("selectRows: an unknown marker reads as absent", () => {
+  for (const selectionMarker of ["toggle", "", null, 3, undefined, "Checkbox"]) {
+    const r = A.selectRows({ options: ["a", "b"], selectionMarker, checkedIndices: [0], markableCount: 1 });
+    assert.equal(r.group, "radiogroup");
+    assert.deepEqual(r.rows, radios("a", "b"));
+  }
+});
+
+check("selectRows: a markableCount that is not a non-negative integer means every row; a big one is clamped", () => {
+  const opts = ["a", "b", "c"];
+  const marks = (markableCount) => A.selectRows({ options: opts, selectionMarker: "checkbox", markableCount })
+    .rows.map(r => r.mark);
+  const all = ["box", "box", "box"];
+  for (const bad of [-1, 1.5, NaN, Infinity, "2", null, undefined, {}]) assert.deepEqual(marks(bad), all, String(bad));
+  assert.deepEqual(marks(99), all);
+  assert.deepEqual(marks(2), ["box", "box", null]);
+  assert.deepEqual(marks(0), [null, null, null]);
+});
+
+check("selectRows: checkedIndices that is not an array, or has stray entries, checks only valid markable rows", () => {
+  const base = { options: ["a", "b", "c"], selectionMarker: "checkbox", markableCount: 2 };
+  const checked = (checkedIndices) => A.selectRows({ ...base, checkedIndices }).rows.map(r => r.checked);
+  for (const bad of ["0", { 0: true }, 0, null, undefined]) assert.deepEqual(checked(bad), [false, false, false], String(bad));
+  assert.deepEqual(checked([2, 5, -1, 0.5, "1", null, 1]), [false, true, false]);
+  assert.deepEqual(checked([0, 0]), [true, false, false]);
+});
+
+check("selectRows: an object option reads its label", () => {
+  const { rows } = A.selectRows({ options: [{ label: "L" }, { value: 1 }, "s"], answered: true, answer: "L" });
+  assert.deepEqual(rows.map(r => [r.label, r.picked]), [["L", true], ["", false], ["s", false]]);
 });
 
 console.log(`ask-dialog: ${passed} checks passed`);
