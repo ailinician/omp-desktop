@@ -47,11 +47,11 @@
     })];
   }
 
-  // JSON cannot retain Maps or the streaming bubble's identity in messages.
+  // JSON cannot retain Maps; stream updates replace the rendered bubble with a copy.
   function packSnapshot(snapshot) {
     if (!snapshot) return null;
     const { activeToolCards, streamingBubble, sessionContext, ...fields } = snapshot;
-    return { ...fields, activeToolCards: [...activeToolCards], streamingBubbleIndex: snapshot.messages.indexOf(streamingBubble) };
+    return { ...fields, activeToolCards: [...activeToolCards], streamingBubbleIndex: streamingBubble ? snapshot.messages.findLastIndex(m => m.streaming === true) : -1 };
   }
   function unpackSnapshot(snapshot) {
     if (!snapshot) return null;

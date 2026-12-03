@@ -52,7 +52,7 @@ jobs:
         working-directory: src-tauri
         shell: pwsh
         run: |
-          foreach ($filter in @("windows::", "open_tabs::", "widgets::schedule::", "widgets::host::", "remote::hub::", "agent::")) {
+          foreach ($filter in @("windows::", "open_tabs::", "widgets::schedule::", "widgets::host::", "remote::hub", "agent::")) {
             cargo test --locked $filter
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

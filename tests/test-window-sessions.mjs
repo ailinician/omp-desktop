@@ -12,16 +12,18 @@ const plain = value => JSON.parse(JSON.stringify(value));
 let passed = 0;
 function check(name, fn) { fn(); passed++; console.log(`ok ${passed} - ${name}`); }
 
-check("a JSON handoff keeps the streaming bubble attached to the rendered transcript", () => {
+check("a JSON handoff keeps an updated streaming bubble attached even when a question follows", () => {
   const H = helpers();
-  const messages = [{ _id: 1, kind: "user", text: "work" }, { _id: 2, kind: "assistant", blocks: [{ type: "text", text: "partial" }] }];
-  const snapshot = { messages, streamingBubble: messages[1], activeToolCards: new Map([["tool-1", 1]]), sessionContext: {}, lastSeq: 42 };
+  const streamingBubble = { _id: 2, kind: "assistant", streaming: true, blocks: [{ type: "text", text: "partial" }] };
+  const messages = [{ _id: 1, kind: "user", text: "work" }, { ...streamingBubble, blocks: [{ ...streamingBubble.blocks[0] }] }, { _id: 3, kind: "ask", text: "approval pending" }];
+  const snapshot = { messages, streamingBubble, activeToolCards: new Map([["tool-1", 1]]), sessionContext: {}, lastSeq: 42 };
   const restored = H.unpackSnapshot(plain(H.packSnapshot(snapshot)));
   assert.equal(restored.streamingBubble, restored.messages[1]);
   assert.equal(restored.activeToolCards.get("tool-1"), 1);
   restored.streamingBubble.blocks[0].text += " continues";
   assert.equal(restored.messages[1].blocks[0].text, "partial continues");
   assert.equal(restored.lastSeq, 42);
+  assert.equal(restored.messages[2].text, "approval pending");
 });
 check("a background tab with no cached transcript has no invented streaming state", () => {
   const H = helpers();
