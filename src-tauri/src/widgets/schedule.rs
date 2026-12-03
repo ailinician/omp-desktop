@@ -535,8 +535,8 @@ impl Scheduler {
         self.peer_timers.retain(|(id, _), _| peers.iter().any(|(session, _)| session == id));
         for (session, live) in peers {
             let mask = Gate::new(&self.cfg, &self.view, &self.sessions).mask(&session);
-            let previous = self.peer_masks.insert(session.clone(), mask).unwrap_or(0);
-            for i in bits(mask & !previous) {
+            let previous = self.peer_masks.insert(session.clone(), mask);
+            for i in bits(mask & !previous.unwrap_or(0)) {
                 let Some(p) = self.cfg.plugins.get(i) else { continue; };
                 if p.scope != Scope::Tab { continue; }
                 if let Some(iv) = p.interval_ms { self.peer_timers.insert((session.clone(), i), now.saturating_add(iv)); }
@@ -546,7 +546,7 @@ impl Scheduler {
                 }
             }
             let was_live = self.peer_live.contains(&session);
-            if live && !was_live {
+            if live && !was_live && previous.is_some() {
                 for i in bits(mask) {
                     let Some(p) = self.cfg.plugins.get(i) else { continue; };
                     if p.scope != Scope::Tab { continue; }
@@ -2128,7 +2128,10 @@ mod tests {
         h.view.owned.insert("s1".to_owned());
         h.view.peers = vec![View { session: Some("s2".to_owned()), rail_visible: true, window_visible: true,
             owned: ["s2".to_owned()].into(), ..View::default() }];
-        let actions = h.push_view();
+        let mut actions = h.push_view();
+        assert!(!starts(&actions).iter().any(|run| run.1 == "timer"), "interval-only plugins wait for their first deadline in every window");
+        h.now += 10_000;
+        actions.extend(h.ev(Event::Tick));
         let runs = starts(&actions);
         assert!(runs.iter().any(|run| run.0 == "s1" && run.1 == "timer"));
         assert!(runs.iter().any(|run| run.0 == "s2" && run.1 == "timer"));
