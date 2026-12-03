@@ -8,6 +8,26 @@ function helpers() {
   runInNewContext(readFileSync(new URL("../src/app/window-sessions.js", import.meta.url), "utf8"), { window });
   return window.OMP_WINDOW_SESSIONS;
 }
+function windowTweaks(id, storage) {
+  let values, changed;
+  const defaults = { sidebar: true, layout: "rail", sidebarWidth: 0, splitWidth: 0, railWidth: 0, treeWidth: 0, filesWidth: 0, browserWidth: 0, theme: "aurora" };
+  const window = {
+    TWEAK_DEFAULTS: defaults,
+    __TAURI__: { window: { getCurrentWindow: () => ({ label: id }) } },
+    addEventListener: (_, listener) => { changed = listener; },
+    removeEventListener: () => {}, dispatchEvent: () => {},
+  };
+  const React = {
+    useState: initial => { values = initial(); return [values, next => { values = typeof next === "function" ? next(values) : next; }]; },
+    useEffect: effect => effect(), useCallback: callback => callback,
+  };
+  runInNewContext(readFileSync(new URL("../src/design/tweaks/use-tweaks.js", import.meta.url), "utf8"), {
+    window, React, CustomEvent: function () {},
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+  });
+  const [, set] = window.useTweaks(defaults);
+  return { set, sync: () => changed({ key: "omp-desktop:tweaks" }), read: () => window.OMP_TWEAKS_STORE.read(), view: () => values };
+}
 const plain = value => JSON.parse(JSON.stringify(value));
 let passed = 0;
 function check(name, fn) { fn(); passed++; console.log(`ok ${passed} - ${name}`); }
@@ -62,5 +82,21 @@ check("handoff data retains unsent attachments and collapsed-paste identity with
   assert.deepEqual(plain(copied), draft);
   copied.attachments[0].image.data = "target changed";
   assert.equal(draft.attachments[0].image.data, "example");
+});
+check("window layouts restore independently while shared setting updates preserve the legacy main layout", () => {
+  const storage = new Map([["omp-desktop:tweaks", JSON.stringify({ sidebar: false, layout: "focus", sidebarWidth: 310, theme: "phosphor" })]]);
+  const main = windowTweaks("main", storage), other = windowTweaks("omp-window-1", storage);
+  other.set({ sidebar: true, layout: "rail", sidebarWidth: 245 });
+  main.sync();
+  assert.equal(main.view().sidebar, false);
+  assert.equal(main.view().layout, "focus");
+  assert.equal(main.view().sidebarWidth, 310);
+  main.set("theme", "daylight");
+  other.sync();
+  assert.equal(other.view().theme, "daylight");
+  assert.equal(other.view().sidebar, true);
+  assert.equal(other.view().sidebarWidth, 245);
+  assert.equal(windowTweaks("main", storage).read().sidebarWidth, 310);
+  assert.equal(windowTweaks("omp-window-1", storage).read().sidebarWidth, 245);
 });
 console.log(`window-sessions: ${passed} checks passed`);

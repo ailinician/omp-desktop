@@ -8,19 +8,35 @@
 // app/i18n.js reads the stored `locale` from this key before React mounts
 // (its TWEAKS_KEY): rename both together.
 const STORAGE_KEY = "omp-desktop:tweaks";
+const WINDOW_ID = window.__TAURI__?.window?.getCurrentWindow?.().label ?? "main";
+const WINDOW_KEYS = ["layout", "sidebar", "sidebarWidth", "splitWidth", "railWidth", "treeWidth", "filesWidth", "browserWidth"];
 
 function _load(defaults) {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const { windowLayouts, ...shared } = JSON.parse(raw);
+    if (WINDOW_ID !== "main") for (const key of WINDOW_KEYS) delete shared[key];
+    return { ...defaults, ...shared, ...windowLayouts?.[WINDOW_ID] };
   } catch {
     return defaults;
   }
 }
 
-function _save(values) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(values)); } catch {}
+function _save(values, defaults) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    const layouts = stored.windowLayouts ?? {};
+    if (WINDOW_ID !== "main" && !layouts.main) {
+      layouts.main = {};
+      for (const key of WINDOW_KEYS) layouts.main[key] = stored[key] ?? defaults[key];
+    }
+    const local = {};
+    const saved = { ...values, windowLayouts: layouts };
+    for (const key of WINDOW_KEYS) { local[key] = values[key]; delete saved[key]; }
+    layouts[WINDOW_ID] = local;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+  } catch {}
 }
 
 function useTweaks(defaults) {
@@ -41,7 +57,7 @@ function useTweaks(defaults) {
       ? keyOrEdits : { [keyOrEdits]: val };
     setValues(prev => {
       const next = { ..._load(defaults), ...edits };
-      _save(next);
+      _save(next, defaults);
       return next;
     });
     window.dispatchEvent(new CustomEvent("tweakchange", { detail: edits }));
