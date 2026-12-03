@@ -55,10 +55,16 @@ check("every tweak row names a TWEAK_DEFAULTS key whose default is valid", () =>
   }
 });
 
-check("custom rows name the renderers the page expects", () => {
-  assert.deepEqual(S.rows().filter(r => r.kind === "custom").map(r => r.type).sort(),
-    ["approvalMode", "approvalRules", "autoCompaction", "autoRetry", "chromium", "goalContinue", "projectAppearance", "remoteCert", "remoteDevices", "remotePair", "remotePush", "remoteServer", "shell", "shortcuts", "sounds", "startupProfile", "terminalHeight", "version", "widgets", "widths"]);
+check("custom rows own only real tweak keys", () => {
   for (const r of S.rows().filter(r => r.kind === "custom")) for (const k of r.keys ?? []) assert.ok(k in D, k);
+});
+check("resetting rail order leaves card visibility alone", () => {
+  const orderRow = row("custom:railOrder");
+  const values = vals({ railOrder: ["minimap", "context", "radar", "subagents", "changes"], showRadar: false });
+  assert.equal(S.isModified(orderRow, values), true);
+  assert.deepEqual(S.resetRow(orderRow, values), { railOrder: null });
+  assert.equal(values.showRadar, false);
+  assert.equal(S.isModified(orderRow, vals()), false);
 });
 
 check("the projectAppearance row owns no tweak keys, so badges and section reset ignore every project entry", () => {

@@ -131,6 +131,7 @@
     ] },
     { id: "rail", icon: "radar", title: "Rail", blurb: "The cards in the rail beside the chat, including widget plugins and extension widgets.", groups: [
       { name: "Built-in cards", rows: [
+        custom("railOrder", "Card order", "Drag cards by their handles, or use the arrows below. The order is saved for all tabs.", "reorder arrange move position drag", { keys: ["railOrder"] }),
         tweak("showContext", "toggle", "Context gauge", "How full the model's context window is.", "tokens"),
         tweak("showRadar", "toggle", "Agent radar", "What the agent is doing right now.", "activity"),
         tweak("showSubagents", "toggle", "Subagents", "Running and finished subagents of this tab.", "tasks"),

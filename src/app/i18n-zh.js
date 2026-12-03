@@ -1160,5 +1160,11 @@ window.OMP_I18N.add("zh", {
   "keep Flex half-price across turns, resets on app restart": "多轮保持 Flex 半价，重启自动归零",
   "priority lane for this turn only, auto-resets after reply": "仅本轮优先，回复后自动归零",
   "keep priority across turns, resets on app restart": "多轮保持优先，重启自动归零",
+  "Card order": "卡片顺序",
+  "Drag cards by their handles, or use the arrows below. The order is saved for all tabs.": "拖动卡片把手，或使用下方箭头调整。所有标签页共用并记住此顺序。",
+  "Reorder card": "调整卡片顺序",
+  "Drag to reorder. Alt+ArrowUp/ArrowDown moves one position.": "拖动调整顺序；Alt+上/下方向键移动一位。",
+  "Move card up": "上移卡片",
+  "Move card down": "下移卡片",
 });
 

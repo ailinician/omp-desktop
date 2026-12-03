@@ -351,21 +351,19 @@ const SessionMinimap = React.memo(function SessionMinimap({ messages, hoveredIdx
 // ── Right rail: ambient peripherals stacked ──────────────────────────
 // `show`: { context, radar, subagents, minimap } — false hides that card
 // (Settings → Rail, keys showContext/showRadar/showSubagents/showMinimap);
-// `children` (widget plugin cards) sit between subagents and the minimap.
+// `children` (widget plugin cards) remain immediately before the minimap.
 function AmbientRail({
   ctx, activity, messages, microcopy, sparklineValues, hoveredMsgIdx, onMinimapHover, onMinimapClick,
   subagents, subagentPaneOpen, onOpenSubagent, onToggleSubagentPane, onCompact, canCompact, compacting,
-  show = {}, children,
+  show = {}, children, changes, order, onReorder,
 }) {
   // Use live tps samples. Before the first turn, sparklineValues is all zeros
   // which renders as a flat baseline — honest, not fake random data.
   const sparkVals = (sparklineValues && sparklineValues.length > 0)
     ? sparklineValues
     : Array(30).fill(0);
-  return (
-    <aside className="rail">
-
-      {(show.context ?? true) && (
+  const cards = {
+    context: (show.context ?? true) && (
         <div className="rail-card glass">
           <div className="rail-card-head">
             <Icon name="context" size={11} color="var(--lilac)" />
@@ -389,9 +387,8 @@ function AmbientRail({
             </div>
           </div>
         </div>
-      )}
-
-      {(show.radar ?? true) && (
+    ),
+    radar: (show.radar ?? true) && (
         <div className="rail-card glass">
           <div className="rail-card-head">
             <Icon name="radar" size={11} color="var(--accent)" />
@@ -407,15 +404,13 @@ function AmbientRail({
             ))}
           </div>
         </div>
-      )}
-
-      {(show.subagents ?? true) && (
+    ),
+    subagents: (show.subagents ?? true) && (
         <SubagentRailCard agents={subagents} paneOpen={subagentPaneOpen}
           onOpen={onOpenSubagent} onTogglePane={onToggleSubagentPane} />
-      )}
-
-      {children}
-      {(show.minimap ?? true) && (
+    ),
+    changes,
+    minimap: (show.minimap ?? true) && (
         <div className="rail-card glass" style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 120 }}>
           <div className="rail-card-head">
             <Icon name="minimap" size={11} color="var(--fg-3)" />
@@ -423,7 +418,50 @@ function AmbientRail({
           </div>
           <SessionMinimap messages={messages} hoveredIdx={hoveredMsgIdx} onHover={onMinimapHover} onClick={onMinimapClick} />
         </div>
-      )}
+    ),
+  };
+  const D = window.OMP_DRAG_REORDER;
+  const base = window.RAIL_CARD_IDS;
+  const ids = D.orderedIds(order, base);
+  const visible = ids.filter(id => cards[id]);
+  const move = (id, targetId, after) => {
+    const next = D.moveId(ids, id, targetId, after);
+    if (next !== ids) onReorder(D.orderedIds(next, base) === base ? null : next);
+  };
+  const reorder = window.useDragReorder((_list, id, targetId, after) => move(id, targetId, after));
+  return (
+    <aside className="rail" onPointerDown={e => {
+      if (onReorder && e.target.closest(".rail-reorder-handle")) reorder.onPointerDown(e);
+    }}>
+      {ids.map(id => {
+        const card = cards[id];
+        const label = window.RAIL_CARDS.find(meta => meta.id === id).label;
+        return (
+          <React.Fragment key={id}>
+            {id === "minimap" && children}
+            {card && (
+              <div className={`rail-reorder-item rail-reorder-${id}${reorder.dropClass("rail", id)}`}
+                {...reorder.itemProps("rail", id, "y")}>
+                {onReorder && (
+                  <button className="rail-reorder-handle" aria-label={`${OMP_TR("Reorder card")}: ${OMP_TR(label)}`}
+                    title={OMP_TR("Drag to reorder. Alt+ArrowUp/ArrowDown moves one position.")}
+                    onKeyDown={e => {
+                      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                      e.preventDefault(); e.stopPropagation();
+                      const next = visible[visible.indexOf(id) + (e.key === "ArrowUp" ? -1 : 1)];
+                      if (next) move(id, next, e.key === "ArrowDown");
+                    }}>
+                    <svg width="8" height="12" viewBox="0 0 8 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M2 2h.01M6 2h.01M2 6h.01M6 6h.01M2 10h.01M6 10h.01" />
+                    </svg>
+                  </button>
+                )}
+                {card}
+              </div>
+            )}
+          </React.Fragment>
+        );
+      })}
     </aside>
   );
 }

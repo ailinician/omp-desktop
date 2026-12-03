@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The five built-in right-rail cards can be reordered using drag handles or Settings → Rail → Card order. The order is remembered across tabs and app restarts; hiding a card keeps its saved position.
+
 ### Fixed
 
 - Custom `vertex-key` service tiers now use a registered extension command and actual request headers. A successful HTTP response without a Priority receipt is no longer shown as verified Priority. Live history remains available to the turn rail when adopting the upstream compacted-history reader.

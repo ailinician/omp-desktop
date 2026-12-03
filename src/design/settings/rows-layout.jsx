@@ -79,7 +79,37 @@ function _SRL_Widgets({ row, ctx, query }) {
   );
 }
 
+function _SRL_RailOrder({ row, ctx, query, modified, onReset }) {
+  const { SettingsRow: Row, SettingsButton: Button } = window;
+  const D = window.OMP_DRAG_REORDER;
+  const base = window.RAIL_CARD_IDS;
+  const order = D.orderedIds(ctx.t.railOrder, base);
+  const move = (id, targetId, after) => {
+    const next = D.moveId(order, id, targetId, after);
+    ctx.setTweak("railOrder", D.orderedIds(next, base) === base ? null : next);
+  };
+  return (
+    <Row stack label={row.label} desc={row.desc} query={query} modified={modified} onReset={onReset}>
+      <div className="st-rail-order">
+        {order.map((id, i) => {
+          const label = OMP_TR(window.RAIL_CARDS.find(card => card.id === id).label);
+          return (
+            <div key={id} className="st-rail-order-item" role="group" aria-label={label}>
+              <span>{label}</span>
+              <Button title={`${OMP_TR("Move card up")}: ${label}`} disabled={i === 0}
+                onClick={() => move(id, order[i - 1], false)}>↑</Button>
+              <Button title={`${OMP_TR("Move card down")}: ${label}`} disabled={i === order.length - 1}
+                onClick={() => move(id, order[i + 1], true)}>↓</Button>
+            </div>
+          );
+        })}
+      </div>
+    </Row>
+  );
+}
+
 Object.assign(window.OMP_SETTINGS_ROWS = window.OMP_SETTINGS_ROWS || {}, {
   widths: _SRL_Widths,
+  railOrder: _SRL_RailOrder,
   widgets: _SRL_Widgets,
 });

@@ -57,5 +57,21 @@ check("an item missing from the list never gets a slot", () => {
   assert.equal(D.dropSlot(items, "gone", 10), null);
   assert.equal(D.dropSlot([], "a", 10), null);
 });
+check("saved orders retain known cards, append newly available cards, and discard duplicates", () => {
+  const ids = ["context", "radar", "subagents", "changes", "minimap"];
+  assert.equal(D.orderedIds(null, ids), ids);
+  const saved = ["minimap", "context", "radar", "subagents", "changes"];
+  assert.equal(D.orderedIds(saved, ids), saved);
+  assert.deepEqual(D.orderedIds(["minimap", "removed", "minimap"], ids), ["minimap", "context", "radar", "subagents", "changes"]);
+});
+check("moving cards covers both ends, adjacent slots, and hidden cards without mutating input", () => {
+  const ids = ["context", "radar", "subagents", "changes", "minimap"];
+  assert.deepEqual(D.moveId(ids, "minimap", "context", false), ["minimap", "context", "radar", "subagents", "changes"]);
+  assert.deepEqual(D.moveId(ids, "context", "minimap", true), ["radar", "subagents", "changes", "minimap", "context"]);
+  assert.deepEqual(D.moveId(ids, "changes", "radar", false), ["context", "changes", "radar", "subagents", "minimap"]);
+  assert.equal(D.moveId(ids, "context", "radar", false), ids);
+  assert.equal(D.moveId(ids, "missing", "context", false), ids);
+  assert.deepEqual(ids, ["context", "radar", "subagents", "changes", "minimap"]);
+});
 
 console.log(`drag-reorder: ${passed} checks passed`);

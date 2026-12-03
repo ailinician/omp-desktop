@@ -31,5 +31,28 @@
       : { targetId: items[items.length - 1].id, after: true };
   }
 
-  window.OMP_DRAG_REORDER = { DRAG_THRESHOLD_PX, pastThreshold, dropSlot };
+  /** Saved order with newly available items appended; no copy for valid input. */
+  function orderedIds(saved, ids) {
+    if (!Array.isArray(saved) || saved.length === 0) return ids;
+    if (saved.length === ids.length && saved.every((id, i) => id === ids[i])) return ids;
+    if (saved.length === ids.length && saved.every((id, i) => ids.includes(id) && saved.indexOf(id) === i)) return saved;
+    const order = [];
+    for (const id of saved) if (ids.includes(id) && !order.includes(id)) order.push(id);
+    for (const id of ids) if (!order.includes(id)) order.push(id);
+    return order.every((id, i) => id === ids[i]) ? ids : order;
+  }
+
+  /** Move one item before/after another, preserving hidden items and no-ops. */
+  function moveId(ids, id, targetId, after) {
+    const from = ids.indexOf(id), target = ids.indexOf(targetId);
+    if (from < 0 || target < 0 || from === target) return ids;
+    const to = target + (after ? 1 : 0) - (from < target ? 1 : 0);
+    if (from === to) return ids;
+    const next = ids.slice();
+    next.splice(from, 1);
+    next.splice(to, 0, id);
+    return next;
+  }
+
+  window.OMP_DRAG_REORDER = { DRAG_THRESHOLD_PX, pastThreshold, dropSlot, orderedIds, moveId };
 })();

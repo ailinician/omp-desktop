@@ -1337,11 +1337,13 @@ function App() {
                   onMinimapHover={setHoveredMsgIdx}
                   onMinimapClick={handleMinimapClick}
                   show={{ context: t.showContext ?? true, radar: t.showRadar ?? true, subagents: t.showSubagents ?? true, minimap: t.showMinimap ?? true }}
+                  order={t.railOrder}
+                  onReorder={order => setTweak("railOrder", order)}
+                  changes={(t.showChanges ?? true) && !prAutomation.ghMissing && (
+                    <PrAutomationCard key={planKey} automation={prAutomation} bridge={bridge}
+                      available={!!activeProject.path && !!bridge?.isConnected} />
+                  )}
                 >
-                  {/* Hidden without the GitHub CLI; the hook keeps checking on
-                      focus, so installing gh brings it back. */}
-                  {(t.showChanges ?? true) && !prAutomation.ghMissing && <PrAutomationCard key={planKey} automation={prAutomation} bridge={bridge}
-                    available={!!activeProject.path && !!bridge?.isConnected} />}
                   {widgets.fatal && <WidgetErrorCard title="widgets.json" error={widgets.fatal} />}
                   {widgets.configErrors.map((e, i) => <WidgetErrorCard key={i} title="widgets.json" error={e} />)}
                   {widgets.approvals.map(a => (

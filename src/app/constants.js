@@ -30,6 +30,15 @@
   // the notification sounds live.js plays (app/notify-sound.js); `startScreen` is the
   // empty workspace's animated screen (OMP_BACKDROPS.SCREENS). Rows,
   // labels and bounds: app/settings-schema.js.
+  const RAIL_CARDS = Object.freeze([
+    { id: "context", label: "Context gauge" },
+    { id: "radar", label: "Agent radar" },
+    { id: "subagents", label: "Subagents" },
+    { id: "changes", label: "Changes" },
+    { id: "minimap", label: "Minimap" },
+  ]);
+  const RAIL_CARD_IDS = Object.freeze(RAIL_CARDS.map(card => card.id));
+
   const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
     "locale": "auto",
     "theme": "aurora",
@@ -44,6 +53,7 @@
     "showSubagents": true,
     "showChanges": true,
     "showMinimap": true,
+    "railOrder": null,
     "fontSize":  100,
     "promptHistoryLimit": 100,
     "foldThinking": null,
@@ -140,6 +150,8 @@
 
   Object.assign(window, {
     TWEAK_DEFAULTS,
+    RAIL_CARDS,
+    RAIL_CARD_IDS,
     NULL_MODEL,
     EMPTY_PROJECT,
     DEFAULT_PROFILE_ID,

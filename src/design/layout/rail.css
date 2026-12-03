@@ -104,6 +104,23 @@
   font-size: var(--d-text-sm);
 }
 
+.rail-reorder-item { position: relative; flex: none; min-width: 0; }
+.rail-reorder-item > .rail-card { width: 100%; }
+.rail-reorder-minimap { display: flex; flex-direction: column; flex: 1; min-height: 120px; }
+.rail-reorder-item .rail-card-head, .rail-reorder-item .pr-changes-head { padding-left: 18px; }
+.rail-reorder-handle {
+  position: absolute; top: 9px; left: 8px; z-index: 1;
+  display: grid; place-items: center; width: 16px; height: 20px;
+  padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: var(--fg-4); cursor: grab; touch-action: none;
+}
+.rail-reorder-handle:hover, .rail-reorder-handle:focus-visible { background: var(--bg-hover); color: var(--fg); }
+.rail-reorder-handle:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.st-rail-order { display: grid; gap: 5px; width: 100%; }
+.st-rail-order-item { display: flex; align-items: center; gap: 5px; }
+.st-rail-order-item > span { flex: 1; min-width: 0; }
+
+
 /* Current-branch PR: quiet metadata, explicit opt-in in the overflow menu. */
 .pr-changes { gap: 5px; padding: 8px 10px; }
 .pr-changes-head { display: flex; align-items: center; justify-content: space-between; }
