@@ -49,6 +49,11 @@ pub struct Windows {
     store: OpenTabsStore,
 }
 
+enum BoundsUpdate {
+    Maximized,
+    Normal(Bounds),
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Incoming {
@@ -235,12 +240,24 @@ impl Windows {
     pub fn persist(&self) -> Result<(), String> { self.store.save(&self.lock()?.workspace) }
 
     pub fn record_bounds(&self, window: &WebviewWindow) {
+        self.record_bounds_with(window.label(), || {
+            if window.is_maximized().unwrap_or(false) { return Some(BoundsUpdate::Maximized); }
+            let (Ok(size), Ok(position), Ok(scale)) = (window.inner_size(), window.outer_position(), window.scale_factor()) else { return None; };
+            Some(BoundsUpdate::Normal(Bounds { width: f64::from(size.width) / scale, height: f64::from(size.height) / scale,
+                x: Some(position.x), y: Some(position.y), maximized: false }))
+        });
+    }
+
+    fn record_bounds_with(&self, label: &str, read: impl FnOnce() -> Option<BoundsUpdate>) {
+        // Wry's getters wait for the UI thread. That thread also uses this
+        // registry in window events, so no registry lock may span the query.
+        let Some(update) = read() else { return; };
         let Ok(mut state) = self.lock() else { return; };
-        let saved = state.workspace.windows.entry(window.label().to_owned()).or_default();
-        if window.is_maximized().unwrap_or(false) { saved.bounds.maximized = true; return; }
-        let (Ok(size), Ok(position), Ok(scale)) = (window.inner_size(), window.outer_position(), window.scale_factor()) else { return; };
-        saved.bounds = Bounds { width: f64::from(size.width) / scale, height: f64::from(size.height) / scale,
-            x: Some(position.x), y: Some(position.y), maximized: false };
+        let saved = state.workspace.windows.entry(label.to_owned()).or_default();
+        match update {
+            BoundsUpdate::Maximized => saved.bounds.maximized = true,
+            BoundsUpdate::Normal(bounds) => saved.bounds = bounds,
+        }
     }
 
     pub fn save_layout(&self, label: &str, mut layout: Layout) -> Result<(), String> {
@@ -567,5 +584,42 @@ mod tests {
         assert!(windows.claim(&other, "b", "/work", Some("work"), Some("/sessions/a.jsonl")).is_err());
         assert_eq!(windows.find_file("/sessions/a.jsonl", Some("work")), Some(("a".to_owned(), "main".to_owned())));
         windows.claim(&other, "b", "/work", Some("personal"), Some("/sessions/a.jsonl")).expect("separate profile");
+    }
+
+    #[test]
+    fn a_background_geometry_query_leaves_the_registry_available_to_ui_events() {
+        let windows = Arc::new(windows());
+        let background = Arc::clone(&windows);
+        let (requested, query) = std::sync::mpsc::channel();
+        let (reply, answered) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            background.record_bounds_with("main", || {
+                requested.send(()).expect("query requested");
+                answered.recv_timeout(Duration::from_secs(2)).expect("UI query answered");
+                Some(BoundsUpdate::Normal(Bounds { width: 900.0, height: 600.0, x: Some(10), y: Some(20), maximized: false }))
+            });
+        });
+        query.recv_timeout(Duration::from_secs(2)).expect("background query started");
+        drop(windows.inner.try_lock().expect("UI event must not wait behind a geometry query"));
+        windows.focus("main");
+        reply.send(()).expect("UI reply");
+        worker.join().expect("geometry query completed");
+        let state = windows.lock().expect("registry");
+        assert_eq!(state.workspace.windows["main"].bounds.width, 900.0);
+        assert_eq!(state.workspace.windows["main"].bounds.height, 600.0);
+    }
+
+    #[test]
+    fn maximized_and_failed_queries_preserve_the_restore_geometry() {
+        let windows = windows();
+        windows.record_bounds_with("main", || Some(BoundsUpdate::Normal(Bounds {
+            width: 900.0, height: 600.0, x: Some(10), y: Some(20), maximized: false,
+        })));
+        windows.record_bounds_with("main", || Some(BoundsUpdate::Maximized));
+        windows.record_bounds_with("main", || None);
+        let state = windows.lock().expect("registry");
+        let bounds = &state.workspace.windows["main"].bounds;
+        assert!(bounds.maximized);
+        assert_eq!((bounds.width, bounds.height, bounds.x, bounds.y), (900.0, 600.0, Some(10), Some(20)));
     }
 }
