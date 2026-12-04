@@ -609,6 +609,20 @@
     return `${m.provider}/${m.id}`;
   }
 
+  /** Keep configured providers distinct, preserving provider and model order. */
+  function groupModelsByProvider(models) {
+    const groups = new Map();
+    for (const model of models) {
+      let group = groups.get(model.provider);
+      if (!group) {
+        group = { provider: model.provider, models: [] };
+        groups.set(model.provider, group);
+      }
+      group.models.push(model);
+    }
+    return [...groups.values()];
+  }
+
   // ── TTFT & Live/Settled TPS tracker (oh-my-tps 4-phase state machine) ───
   const _CJK_RE = /[\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/;
   const _SPLIT_RE = /(\s+|[.,!?;(){}[\]<>:/\\|@#$%^&*+=`~_"-]+|[\u3001-\u303F\uFF01-\uFF65]+)/;
@@ -846,6 +860,7 @@
     adaptAgentMessages,
     adaptUserContent,
     pickRecentModels,
+    groupModelsByProvider,
     modelKey,
     timeNow,
     estimateDeltaTokens,

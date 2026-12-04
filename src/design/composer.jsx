@@ -926,6 +926,13 @@ function Composer({ sessionId, sessionIds, draftStateRef, windowTransfer, onTran
 // Recently used models pinned above the full list (#11).
 const RECENT_MODEL_LIMIT = 5;
 
+const modelProviderStorageKey = profileId => `omp-desktop:model-providers:${profileId || "default"}`;
+function readModelProviderFolds(profileId) {
+  try {
+    return JSON.parse(window.localStorage.getItem(modelProviderStorageKey(profileId)) || "{}") || {};
+  } catch { return {}; }
+}
+
 function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, profileId, onPickLogin, onInsertDraft, loginProviders, initialView = "commands" }) {
   const [q, setQ]       = React.useState("");
   const [view, setView] = React.useState("commands");
@@ -940,6 +947,17 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, pr
   // meanwhile is dropped (`live`).
   const [recent, setRecent] = React.useState({ profileId: null, keys: [] });
   const recentKeys = recent.profileId === profileId ? recent.keys : [];
+  const [folds, setFolds] = React.useState({ profileId: null, values: {} });
+  const providerFolds = folds.profileId === profileId ? folds.values : {};
+
+  React.useEffect(() => {
+    if (!open || view !== "models") return undefined;
+    const load = () => setFolds({ profileId, values: readModelProviderFolds(profileId) });
+    const changed = event => { if (event.key === modelProviderStorageKey(profileId)) load(); };
+    load();
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [open, view, profileId]);
 
   React.useEffect(() => {
     if (open) {
@@ -976,7 +994,15 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, pr
 
   // ── Model picker view ──────────────────────────────────────────────
   if (view === "models") {
-    const modelHits = models.filter((m) => !q || fil(m.name) || fil(m.id));
+    const query = q.trim().toLowerCase();
+    const modelHits = query ? models.filter(m => m.name.toLowerCase().includes(query) || m.id.toLowerCase().includes(query) || m.provider.toLowerCase().includes(query)) : models;
+    const groups = window.groupModelsByProvider(modelHits);
+    const currentProvider = models.find(m => window.modelKey(m) === currentModelKey)?.provider;
+    const toggleProvider = (provider, expanded) => {
+      const values = { ...providerFolds, ...readModelProviderFolds(profileId), [provider]: !expanded };
+      setFolds({ profileId, values });
+      try { window.localStorage.setItem(modelProviderStorageKey(profileId), JSON.stringify(values)); } catch {}
+    };
     const recentHits = window.pickRecentModels(modelHits, recentKeys, RECENT_MODEL_LIMIT);
     const modelRow = (m, group) => {
       const key = window.modelKey(m);
@@ -990,10 +1016,12 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, pr
               ? <Icon name="check" size={10} color="var(--accent)" />
               : <Icon name="bolt"  size={10} color="var(--cyan)" />}
           </span>
-          <span style={{ color: active ? "var(--accent)" : "var(--fg)" }}>{m.name}</span>
-          <span className="mono" style={{ color: "var(--fg-4)" }}>{m.id}</span>
-          <span style={{ color: "var(--fg-3)" }}>· {m.note}</span>
-          <span className="chip muted" style={{ marginLeft: "auto" }}>{m.latency}{OMP_TR("ms")}</span>
+          <span className="bridge-model-info">
+            <span style={{ color: active ? "var(--accent)" : "var(--fg)" }}>{m.name}</span>
+            <span className="mono bridge-model-meta">{m.id}{m.note ? ` · ${m.note}` : ""}</span>
+          </span>
+          <span className="chip muted bridge-model-provider">{m.provider}</span>
+          <span className="chip muted">{m.latency}{OMP_TR("ms")}</span>
         </button>
       );
     };
@@ -1008,7 +1036,7 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, pr
                 style={{ transform: "rotate(180deg)", display: "block" }} />
             </button>
             <input ref={inputRef} className="bridge-input mono"
-              placeholder={OMP_TR("filter models…")} value={q}
+              placeholder={OMP_TR("filter models or providers…")} value={q}
               onChange={(e) => setQ(e.target.value)} />
             <span className="kbd">{OMP_TR("esc")}</span>
           </div>
@@ -1021,7 +1049,7 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, pr
             )}
             <div className="bridge-group">
               <div className="bridge-group-head mono" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {OMP_TR("all models")}
+                {OMP_TR("by provider")}
                 <span style={{ color: "var(--fg-4)" }}>
                   {OMP_TR("tauri:")}{window.__TAURI__ ? "✓" : "✗"}
                   {OMP_TR("· connected:")}{window.OMP_BRIDGE?.isConnected ? "✓" : "✗"}
@@ -1032,7 +1060,22 @@ function CommandBridge({ open, onClose, onPick, onPickModel, currentModelKey, pr
                   {OMP_TR("refresh")}
                 </button>
               </div>
-              {modelHits.map((m) => modelRow(m, "all"))}
+              {groups.map(group => {
+                const expanded = !!query || (Object.hasOwn(providerFolds, group.provider) ? providerFolds[group.provider] === true : group.provider === currentProvider);
+                return (
+                  <div key={group.provider} className="bridge-provider">
+                    <button type="button" className="bridge-row bridge-provider-head"
+                      data-provider={group.provider} aria-expanded={expanded} disabled={!!query}
+                      onClick={() => toggleProvider(group.provider, expanded)}>
+                      <Icon name={expanded ? "chev" : "chevR"} size={11} color="var(--fg-3)" dotColor="transparent" />
+                      <span className="mono bridge-provider-name">{group.provider}</span>
+                      {group.provider === currentProvider && <span className="bridge-provider-current">{OMP_TR("current provider")}</span>}
+                      <span className="chip muted">{group.models.length}</span>
+                    </button>
+                    {expanded && group.models.map(m => modelRow(m, "all"))}
+                  </div>
+                );
+              })}
               {modelHits.length === 0 && <div className="bridge-empty">{OMP_TR("no models found")}</div>}
             </div>
           </div>

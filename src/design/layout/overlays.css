@@ -64,6 +64,16 @@
 }
 .bridge-row:hover { background: var(--bg-hover); }
 .bridge-glyph { width: 18px; text-align: center; color: var(--fg-3); }
+.bridge-provider-head { margin-top: 2px; color: var(--fg-2); }
+.bridge-provider-head:disabled { opacity: 1; cursor: default; }
+.bridge-provider-head:disabled:hover { background: transparent; }
+.bridge-provider-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bridge-provider-current { color: var(--accent); font-size: var(--d-text-xs); }
+.bridge-provider > .bridge-row:not(.bridge-provider-head) { padding-left: 30px; }
+.bridge-model-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bridge-model-info > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bridge-model-meta { color: var(--fg-4); font-size: var(--d-text-xs); }
+.bridge-model-provider { max-width: 28%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* RPC-sourced entries (builtin commands, skills) carry real, sometimes
    multi-sentence descriptions — same clamp as the composer's own slash-pop
    (composer.css .slash-name/.slash-hint): one line each, hint gets the
