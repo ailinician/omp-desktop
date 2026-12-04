@@ -94,6 +94,7 @@
   background: linear-gradient(180deg, var(--bg-window), color-mix(in oklab, var(--bg-app) 50%, var(--bg-window)));
   border-left: 1px solid var(--line);
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .rail-card {
   padding: 10px 12px;
@@ -106,8 +107,8 @@
 
 .rail-reorder-item { position: relative; flex: none; min-width: 0; }
 .rail-reorder-item > .rail-card { width: 100%; }
-/* Size the map from the viewport, not leftover space between sibling cards. */
-.rail-reorder-minimap { display: flex; flex-direction: column; flex: none; height: clamp(300px, 50vh, 520px); }
+/* Keep the whole map near-square, independently of sibling card heights. */
+.rail-reorder-minimap { display: flex; flex-direction: column; flex: none; width: 100%; aspect-ratio: 9 / 10; min-height: 0; }
 .rail-reorder-item .rail-card-head, .rail-reorder-item .pr-changes-head { padding-left: 18px; }
 .rail-reorder-handle {
   position: absolute; top: 9px; left: 8px; z-index: 1;
