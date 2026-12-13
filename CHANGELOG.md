@@ -16,6 +16,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Custom `vertex-key` service tiers now use a registered extension command and actual request headers. A successful HTTP response without a Priority receipt is no longer shown as verified Priority. Live history remains available to the turn rail when adopting the upstream compacted-history reader.
 - The model picker now identifies the selected model by both provider and model ID, so a same-ID model from another provider is not marked as selected. The command palette also shows the selected provider's model name.
 
+## [0.16.1] - 2026-12-06
+
+### Added
+
+- Two more themes, `ivory` (light, neutral off-white with a clay accent) and `charcoal` (dark neutral with the same accent), in Settings → Appearance (#95).
+
+### Fixed
+
+- The primary button's text was unreadable on Daylight while hovered.
+- A custom accent colour now picks readable text for primary buttons and the other accent fills (the current-branch label, annotation markers, ask ticks, the Settings search badges, the phone's steer button) in every theme, instead of keeping the theme's own.
+- With omp 19, which renamed its `todo_write` tool to `todo`, the agent's todo list fills the kanban and shows as a plan in the chat again, and an approved plan asks the agent to use its todo tool; older omp releases keep working (#96).
+- The plan's “open kanban →” button in the chat now opens the kanban. The kanban closes with Escape when nothing is open in front of it, without stopping the running turn, and with a Close button next to Abort while the plan runs. A plan with one or two phases spans the kanban's full width, and its title and phase badge are translated in Chinese (#96).
+- A plan shown in the chat no longer disappears after switching to another tab and back (#96).
+
 ## [0.16.0] - 2026-11-29
 
 ### Added

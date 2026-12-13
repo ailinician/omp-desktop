@@ -162,7 +162,7 @@ function fisheyeWindow(userTurns, hoverTurn) {
   return slice;
 }
 
-function ChatView({ messages, planMode, annotations, onAnnotate, hoveredMsgIdx, onAskAnswer, onAskDialogAnswer, onAskFormAnswer, onConfirmAsk, onCancelAsk, onGrantApproval, onStopRetry, hasProjectPath, onInspectSubagent, onOpenFile, onPreviewFile, projectRoot, foldModes, collapseAfter, collapseOverrides, onToggleCollapse, followOutput = true, submitKey = "enter", olderHistory, transcriptMax = 0, onLoadOlderHistory }) {
+function ChatView({ messages, planMode, annotations, onAnnotate, hoveredMsgIdx, onAskAnswer, onAskDialogAnswer, onAskFormAnswer, onConfirmAsk, onCancelAsk, onGrantApproval, onStopRetry, hasProjectPath, onInspectSubagent, onOpenFile, onPreviewFile, onOpenKanban, projectRoot, foldModes, collapseAfter, collapseOverrides, onToggleCollapse, followOutput = true, submitKey = "enter", olderHistory, transcriptMax = 0, onLoadOlderHistory }) {
   const scrollRef   = React.useRef(null);
   const pinnedRef   = React.useRef(true);   // assume start pinned to bottom
   const prevTopRef  = React.useRef(0);
@@ -454,6 +454,7 @@ function ChatView({ messages, planMode, annotations, onAnnotate, hoveredMsgIdx, 
               annotable={i === lastAsstIdx}
               annotations={annotations}
               onAnnotate={onAnnotate}
+              onOpenKanban={onOpenKanban}
               thoughtCollapsed={collapsed[m._id]} onToggleCollapse={onToggleCollapse} />;
           })}
           {botPad > 0 && <div style={{ height: botPad, flexShrink: 0 }} />}
