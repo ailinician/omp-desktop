@@ -557,7 +557,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 6px;
+  right: 12px;
   z-index: 18;
   display: flex;
   align-items: center;
@@ -587,29 +587,30 @@
 }
 .turn-dot {
   display: block;
-  width: 8px;
+  width: 10px;
   height: 3px;
   border-radius: 999px;
-  background: var(--fg-4);
-  opacity: 0.45;
+  background: var(--fg-3);
+  opacity: 0.68;
   transition: width 140ms var(--ease-out), height 140ms var(--ease-out), background 140ms var(--ease-out), opacity 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
+.turn-rail:hover .turn-dot { opacity: 0.9; }
 .turn-dot-btn.is-current .turn-dot {
-  width: 14px;
+  width: 16px;
   height: 3.5px;
   background: var(--accent);
-  opacity: 0.9;
+  opacity: 0.95;
   box-shadow: 0 0 6px var(--accent-glow);
 }
 .turn-dot-btn.is-adj .turn-dot {
-  width: 13px;
+  width: 14px;
   height: 3.5px;
   background: color-mix(in oklab, var(--accent) 65%, var(--fg-2));
-  opacity: 0.82;
+  opacity: 0.88;
 }
 .turn-dot-btn.is-hot .turn-dot,
 .turn-dot-btn:hover .turn-dot {
-  width: 18px;
+  width: 20px;
   height: 4px;
   background: var(--accent);
   opacity: 1;
@@ -618,7 +619,7 @@
 .turn-pop {
   pointer-events: auto;
   position: absolute;
-  right: 26px;
+  right: 28px;
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;

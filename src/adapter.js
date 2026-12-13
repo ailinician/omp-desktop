@@ -685,6 +685,16 @@
       }
     }
 
+    function startWaitingTimer() {
+      stopTimer();
+      if (typeof onTick === "function" && typeof setInterval === "function") {
+        waitingTimer = setInterval(() => {
+          if (phase === "waiting") onTick();
+        }, 200);
+        waitingTimer?.unref?.();
+      }
+    }
+
     function resetTurn() {
       requestStartedAt = null;
       firstContentDeltaAt = null;
@@ -702,12 +712,21 @@
         resetTurn();
         phase = "waiting";
         requestStartedAt = nowMs;
-        if (typeof onTick === "function" && typeof setInterval === "function") {
-          waitingTimer = setInterval(() => {
-            if (phase === "waiting") onTick();
-          }, 200);
-          waitingTimer?.unref?.();
+        startWaitingTimer();
+      },
+      beginBackgroundTurn() {
+        stopTimer();
+        resetTurn();
+        phase = "waiting";
+      },
+      noteBackgroundStream() {
+        stopTimer();
+        if (phase === "waiting" || phase === "idle" || phase === "settled") {
+          phase = "streaming";
         }
+        liveQueue = [];
+        firstLiveDeltaAt = null;
+        lastLiveCalcAt = 0;
       },
       handleMessageUpdate(ev, nowMs = Date.now()) {
         const ame = ev?.assistantMessageEvent;
@@ -719,12 +738,14 @@
         if (!isThink && !isLive) return false;
         if (phase !== "waiting" && phase !== "streaming") return false;
         let changed = false;
-        if (phase === "waiting" && requestStartedAt !== null) {
+        if (phase === "waiting") {
           phase = "streaming";
           stopTimer();
           firstContentDeltaAt = nowMs;
-          lockedTtft = Math.max(0, (nowMs - requestStartedAt) / 1000);
-          _pushSample(recentTtftSamples, lockedTtft);
+          if (requestStartedAt !== null) {
+            lockedTtft = Math.max(0, (nowMs - requestStartedAt) / 1000);
+            _pushSample(recentTtftSamples, lockedTtft);
+          }
           changed = true;
         }
         if (phase === "streaming" && isLive) {
@@ -749,9 +770,13 @@
         }
         return changed;
       },
-      finalize(outputTokens, nowMs = Date.now()) {
+      finalize(outputTokens, nowMs = Date.now(), isReplay = false) {
         stopTimer();
         if (phase !== "waiting" && phase !== "streaming") return null;
+        if (isReplay) {
+          phase = "settled";
+          return null;
+        }
         if (phase === "waiting" && requestStartedAt !== null) {
           firstContentDeltaAt = nowMs;
           lockedTtft = Math.max(0, (nowMs - requestStartedAt) / 1000);
@@ -814,10 +839,16 @@
         recentTpsSamples = [];
       },
       snapshot() {
-        stopTimer();
         return {
-          phase: phase === "waiting" ? "idle" : phase,
+          phase,
+          requestStartedAt,
+          firstContentDeltaAt,
+          firstLiveDeltaAt,
           lockedTtft,
+          liveQueue: liveQueue.map(item => ({ receivedAt: item.receivedAt, delta: item.delta })),
+          currentLiveTps,
+          lastValidLiveTps,
+          lastLiveCalcAt,
           lastSettledTps,
           recentTtftSamples: [...recentTtftSamples],
           recentTpsSamples: [...recentTpsSamples],
@@ -834,10 +865,24 @@
           return;
         }
         phase = snap.phase ?? "idle";
-        lockedTtft = snap.lockedTtft ?? null;
-        lastSettledTps = snap.lastSettledTps ?? null;
+        requestStartedAt = typeof snap.requestStartedAt === "number" ? snap.requestStartedAt : null;
+        firstContentDeltaAt = typeof snap.firstContentDeltaAt === "number" ? snap.firstContentDeltaAt : null;
+        firstLiveDeltaAt = typeof snap.firstLiveDeltaAt === "number" ? snap.firstLiveDeltaAt : null;
+        lockedTtft = typeof snap.lockedTtft === "number" ? snap.lockedTtft : null;
+        liveQueue = Array.isArray(snap.liveQueue)
+          ? snap.liveQueue
+            .filter(item => item && typeof item.receivedAt === "number" && typeof item.delta === "string")
+            .map(item => ({ receivedAt: item.receivedAt, delta: item.delta }))
+          : [];
+        currentLiveTps = typeof snap.currentLiveTps === "number" ? snap.currentLiveTps : null;
+        lastValidLiveTps = typeof snap.lastValidLiveTps === "number" ? snap.lastValidLiveTps : null;
+        lastLiveCalcAt = typeof snap.lastLiveCalcAt === "number" ? snap.lastLiveCalcAt : 0;
+        lastSettledTps = typeof snap.lastSettledTps === "number" ? snap.lastSettledTps : null;
         recentTtftSamples = Array.isArray(snap.recentTtftSamples) ? [...snap.recentTtftSamples] : [];
         recentTpsSamples = Array.isArray(snap.recentTpsSamples) ? [...snap.recentTpsSamples] : [];
+        if (phase === "waiting" && requestStartedAt !== null) {
+          startWaitingTimer();
+        }
       },
     };
   }

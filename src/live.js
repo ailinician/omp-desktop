@@ -1170,6 +1170,7 @@
     lastSeq         = snap.lastSeq ?? 0;
     userAbortInFlight = snap.userAbortInFlight ?? false;
     lastTurnOk      = snap.lastTurnOk ?? true;
+    _refreshCtx();
     return true;
   }
 
@@ -1342,6 +1343,7 @@
         const streaming = await _invokeSafe("streaming_message", { sessionId: id }, null);
         if (!current()) return; // superseded by a newer switch, or detached
         streamSnapshot = streaming;
+        if (streaming) tpsTracker?.noteBackgroundStream();
       }
       for (const ev of replay.events) _dispatchEnvelope(ev);
       // A pending auto-`/rename` whose outcome note fell out of the ring
@@ -1370,6 +1372,7 @@
     const buffered = _replayBuffer;
     _replayBuffer = null;
     for (const envelope of buffered) _dispatchEnvelope(envelope);
+    _refreshCtx();
 
     // Surface any cached startup error for this session. A background tab
     // (or a respawn) can fail before any listener is attached, so a spawn
@@ -3083,6 +3086,7 @@
       turnStartTime = now;
       state.isStreaming = true;
       if (_replayBuffer === null) tpsTracker?.beginWaiting(now);
+      else tpsTracker?.beginBackgroundTurn();
       // A turn while omp waited to retry: the next attempt is in flight.
       state.messages = TURN.retryAttempting(state.messages, now);
       _refreshCtx();
@@ -3096,7 +3100,7 @@
       const usage = ev.message?.usage;
       const phase = tpsTracker?.getView(now)?.phase;
       if (tpsTracker && (phase === "waiting" || phase === "streaming")) {
-        const settled = tpsTracker.finalize(usage?.output, now);
+        const settled = tpsTracker.finalize(usage?.output, now, _replayBuffer !== null);
         if (settled != null && settled > 0) {
           tpsSamples.push(Math.round(settled));
           tpsSamples.shift();
@@ -3185,11 +3189,20 @@
       // Delta frames (app/stream-delta.js): `message` carries only the role.
       const mid = ev.messageId;
       let changed = false;
-      if (_replayBuffer === null && ev.message?.role === "assistant" && tpsTracker?.handleMessageUpdate(ev, now)) {
-        const liveVal = tpsTracker.getView(now).tps?.value;
-        if (liveVal != null && liveVal > 0) state.currentTps = liveVal;
-        _refreshCtx();
-        changed = true;
+      if (ev.message?.role === "assistant" && tpsTracker) {
+        if (_replayBuffer === null) {
+          if (tpsTracker.handleMessageUpdate(ev, now)) {
+            const liveVal = tpsTracker.getView(now).tps?.value;
+            if (liveVal != null && liveVal > 0) state.currentTps = liveVal;
+            _refreshCtx();
+            changed = true;
+          }
+        } else {
+          const dtype = ev.assistantMessageEvent?.type;
+          if (dtype === "thinking_delta" || dtype === "text_delta" || dtype === "toolcall_delta") {
+            tpsTracker.noteBackgroundStream();
+          }
+        }
       }
       if (!streamingBubble && streamSnapshot?.messageId === mid) {
         // The message's start fell out of a dropped replay: show it from the
@@ -3242,7 +3255,7 @@
         if (!answered) {
           tpsTracker.handleAgentEnd(true);
         } else {
-          const settled = tpsTracker.finalize(usage?.output, now);
+          const settled = tpsTracker.finalize(usage?.output, now, _replayBuffer !== null);
           if (settled != null && settled > 0) {
             tpsSamples.push(Math.round(settled));
             tpsSamples.shift();
